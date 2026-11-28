@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { UserRoundCheckIcon } from 'lucide-react';
 import { PageHeader } from '../components/PageHeader';
@@ -9,15 +9,15 @@ import { ActivityRow } from '../components/notifications/ActivityRow';
 import { EmptyState } from '../components/EmptyState';
 import { userService } from '../services/users';
 import { notificationService } from '../services/notifications';
-import { getSocket } from '../services/socket';
+import { subscribeSocket } from '../services/socket';
 import { useAuth } from '../context/AuthContext';
-import { getUser } from '../utils/users';
+import { cacheUser, getUser } from '../utils/users';
 import type { FollowRequest, Activity, FollowStatus, User } from '../types/social';
 
 const groups = ['Today', 'This week'] as const;
 
 export function Notifications() {
-  const { refreshUser } = useAuth();
+  const { refreshUser, markNotificationsReadLocally } = useAuth();
   const [requests, setRequests] = useState<FollowRequest[]>([]);
   const [activitiesList, setActivitiesList] = useState<Activity[]>([]);
   const [accepted, setAccepted] = useState(0);
@@ -29,27 +29,56 @@ export function Notifications() {
         userService.getPendingRequests(),
         notificationService.getNotifications(),
       ]);
+
+      const initialFollowMap: Record<string, FollowStatus> = {};
+      reqs.forEach((r) => {
+        if (r.user) cacheUser(r.user);
+      });
+      acts.forEach((a) => {
+        if (a.user) {
+          cacheUser(a.user);
+          if (a.actorFollowStatus) {
+            initialFollowMap[a.user.id] = a.actorFollowStatus;
+          }
+        }
+      });
+
       setRequests(reqs);
       setActivitiesList(acts);
+      setFollowBack((prev) => ({ ...initialFollowMap, ...prev }));
+
+      if (acts.some((a) => !a.read)) {
+        await notificationService.markAllAsRead().catch(() => undefined);
+      }
+      markNotificationsReadLocally();
     } catch (err) {
-      console.warn('Failed to load notifications:', err);
+      if (import.meta.env.DEV) {
+        console.warn('Failed to load notifications:', err);
+      }
     }
-  }, []);
+  }, [markNotificationsReadLocally]);
 
   useEffect(() => {
-    loadNotifications();
+    void loadNotifications();
 
-    const socket = getSocket();
-    if (!socket) return;
+    let activeSocket: Parameters<Parameters<typeof subscribeSocket>[0]>[0] = null;
+    const unsubscribe = subscribeSocket((socket) => {
+      if (activeSocket && activeSocket !== socket) {
+        activeSocket.off('new_notification', loadNotifications);
+      }
+      activeSocket = socket;
+      if (socket) {
+        socket.on('new_notification', loadNotifications);
+      }
+    });
 
-    socket.on('new_notification', loadNotifications);
     return () => {
-      socket.off('new_notification', loadNotifications);
+      unsubscribe();
+      activeSocket?.off('new_notification', loadNotifications);
     };
   }, [loadNotifications]);
 
   const resolve = async (id: string, accept: boolean) => {
-    // Optimistic UI update
     setRequests((prev) => prev.filter((r) => r.id !== id));
     if (accept) setAccepted((n) => n + 1);
 
@@ -114,7 +143,7 @@ export function Notifications() {
                       <div className="flex shrink-0 gap-2">
                         <Button
                           size="sm"
-                          onClick={() => resolve(request.id, true)}
+                          onClick={() => void resolve(request.id, true)}
                           aria-label={`Accept ${user.name}`}
                         >
                           Accept
@@ -122,7 +151,7 @@ export function Notifications() {
                         <Button
                           size="sm"
                           variant="glass"
-                          onClick={() => resolve(request.id, false)}
+                          onClick={() => void resolve(request.id, false)}
                           aria-label={`Decline ${user.name}`}
                         >
                           Decline
@@ -171,11 +200,11 @@ export function Notifications() {
                     key={activity.id}
                     activity={activity}
                     trailing={
-                      activity.kind === 'follow' ? (
+                      activity.kind === 'follow' && actorId ? (
                         <FollowButton
                           status={followBack[actorId] ?? 'follow'}
                           name={actorName}
-                          onToggle={() => toggleFollowBack(actorId)}
+                          onToggle={() => void toggleFollowBack(actorId)}
                         />
                       ) : undefined
                     }

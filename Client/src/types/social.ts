@@ -5,6 +5,7 @@ export type User = {
   avatar?: string;
   bio?: string;
   online?: boolean;
+  isPrivate?: boolean;
   lastSeen?: string;
   mutuals?: number;
   isMutual?: boolean;
@@ -15,6 +16,11 @@ export type Story = {
   userId: string;
   image: string;
   caption?: string;
+  mode?: 'camera' | 'text';
+  textStyle?: 'classic' | 'editorial' | 'mono';
+  textColor?: string;
+  backgroundGradient?: string;
+  audience?: 'story' | 'close-friends';
   postedAgo: string;
   viewed: boolean;
   viewsCount?: number;
@@ -47,8 +53,11 @@ export type Message = {
   id: string;
   from: 'me' | 'them';
   text: string;
+  type?: 'text' | 'image' | 'voice';
+  mediaUrl?: string;
   time: string;
   status?: 'delivered' | 'read';
+  failed?: boolean;
 };
 
 export type FollowStatus = 'follow' | 'requested' | 'following';
@@ -56,18 +65,30 @@ export type FollowStatus = 'follow' | 'requested' | 'following';
 export type FollowRequest = {
   id: string;
   userId: string;
+  user?: User;
   time: string;
 };
 
-export type ActivityKind = 'story_view' | 'story_like' | 'reply' | 'follow' | 'accepted' | 'mention';
+export type ActivityKind =
+  | 'story_view'
+  | 'story_like'
+  | 'reply'
+  | 'follow'
+  | 'follow_request'
+  | 'follow_accept'
+  | 'accepted'
+  | 'mention';
 
 export type Activity = {
   id: string;
   group: 'Today' | 'This week';
   kind: ActivityKind;
   userIds: string[];
+  user?: User;
+  actorFollowStatus?: FollowStatus;
   othersCount?: number;
   text: string;
+  read?: boolean;
   time: string;
   thumb?: string;
 };
@@ -86,6 +107,11 @@ export type Highlight = {
 export type ArchivedStory = {
   id: string;
   image: string;
+  caption?: string;
+  mode?: 'camera' | 'text';
+  textStyle?: 'classic' | 'editorial' | 'mono';
+  textColor?: string;
+  backgroundGradient?: string;
   views: number;
   label: string;
   active: boolean;

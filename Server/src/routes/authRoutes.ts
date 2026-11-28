@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import {
   register,
   login,
+  logout,
   getMe,
   updateProfile,
   uploadAvatar,
@@ -10,16 +11,17 @@ import {
   loginSchema,
   updateProfileSchema,
 } from '../controllers/authController.js';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, optionalAuthenticate } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { upload } from '../middleware/upload.js';
+import { ENV } from '../config/environment.js';
 
 const router = Router();
 
-// Rate limiter for auth endpoints (15 mins, 50 requests per IP)
+// Strict rate limiter for auth endpoints against brute-force attacks
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
+  max: ENV.IS_PRODUCTION ? 25 : 100,
   message: {
     success: false,
     message: 'Too many authentication attempts. Please try again after 15 minutes.',
@@ -30,9 +32,9 @@ const authLimiter = rateLimit({
 
 router.post('/register', authLimiter, validate(registerSchema), register);
 router.post('/login', authLimiter, validate(loginSchema), login);
+router.post('/logout', optionalAuthenticate, logout);
 router.get('/me', authenticate, getMe);
 router.put('/profile', authenticate, validate(updateProfileSchema), updateProfile);
 router.post('/avatar', authenticate, upload.single('avatar'), uploadAvatar);
 
 export default router;
-

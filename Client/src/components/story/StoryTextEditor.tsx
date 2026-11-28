@@ -1,4 +1,3 @@
-import React from 'react';
 import { motion } from 'framer-motion';
 import { textColors, textStyles } from '../../data/storyTools';
 import type { TextStyleId } from '../../types/story';

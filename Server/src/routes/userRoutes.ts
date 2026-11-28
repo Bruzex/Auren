@@ -10,19 +10,20 @@ import {
   getFollowers,
   getFollowing,
 } from '../controllers/userController.js';
-import { authenticate, optionalAuthenticate } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 
 const router = Router();
 
-router.get('/search', authenticate, searchUsers);
-router.get('/suggested', authenticate, getSuggestedUsers);
-router.get('/requests/pending', authenticate, getPendingRequests);
-router.post('/requests/:id/accept', authenticate, acceptFollowRequest);
-router.post('/requests/:id/reject', authenticate, rejectFollowRequest);
-router.get('/:username', optionalAuthenticate, getUserProfile);
-router.post('/:id/follow', authenticate, toggleFollow);
-router.get('/:id/followers', optionalAuthenticate, getFollowers);
-router.get('/:id/following', optionalAuthenticate, getFollowing);
+router.use(authenticate);
+
+router.get('/search', searchUsers);
+router.get('/suggested', getSuggestedUsers);
+router.get('/requests/pending', getPendingRequests);
+router.post('/requests/:id/accept', acceptFollowRequest);
+router.post('/requests/:id/reject', rejectFollowRequest);
+router.get('/:username', getUserProfile);
+router.post('/:id/follow', toggleFollow);
+router.get('/:id/followers', getFollowers);
+router.get('/:id/following', getFollowing);
 
 export default router;
-

@@ -1,52 +1,72 @@
 import http from 'http';
 import { createApp } from './app.js';
-import { connectDB } from './config/db.js';
+import { connectDB, disconnectDB } from './config/db.js';
 import { initSocketServer } from './sockets/index.js';
-import { ENV } from './config/environment.js';
+import { ENV, validateEnvironment } from './config/environment.js';
 import { logger } from './utils/logger.js';
 
+let serverRef: http.Server | null = null;
+let ioRef: ReturnType<typeof initSocketServer> | null = null;
+let isShuttingDown = false;
+
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  logger.info(`Received ${signal}. Shutting down gracefully...`);
+
+  const forceTimer = setTimeout(() => {
+    logger.error('Graceful shutdown timed out after 10s, forcing exit.');
+    process.exit(1);
+  }, 10000);
+  forceTimer.unref();
+
+  try {
+    if (ioRef) {
+      await new Promise<void>((resolve) => ioRef!.close(() => resolve()));
+      logger.info('Socket.io server closed.');
+    }
+    if (serverRef) {
+      await new Promise<void>((resolve) => serverRef!.close(() => resolve()));
+      logger.info('HTTP server closed.');
+    }
+    await disconnectDB();
+    process.exit(exitCode);
+  } catch (err) {
+    logger.error('Error during shutdown:', err);
+    process.exit(1);
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled Promise Rejection:', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  logger.error('Uncaught Exception:', error);
+  void shutdown('uncaughtException', 1);
+});
+
 async function bootstrap(): Promise<void> {
-  // Connect to MongoDB
+  validateEnvironment();
   await connectDB();
 
-  // Create Express app
   const app = createApp();
-
-  // Create HTTP server
   const httpServer = http.createServer(app);
+  serverRef = httpServer;
 
-  // Initialize Socket.io server
-  initSocketServer(httpServer);
+  ioRef = initSocketServer(httpServer);
 
-  // Start listening
-  const server = httpServer.listen(ENV.PORT, () => {
-    logger.info(`✨ Auren API Server running at http://localhost:${ENV.PORT}`);
-    logger.info(`🔌 Real-time Socket.io active on ws://localhost:${ENV.PORT}`);
+  httpServer.listen(ENV.PORT, () => {
+    logger.info(`✨ Auren API Server listening on port ${ENV.PORT}`);
     logger.info(`📡 Environment: ${ENV.NODE_ENV}`);
-    logger.info(`🌐 Allowed Client URL: ${ENV.CLIENT_URL}`);
+    logger.info(`🌐 Allowed Origins: ${ENV.ALLOWED_ORIGINS.join(', ') || '(none configured)'}`);
   });
 
-  // Graceful shutdown
-  const gracefulShutdown = (signal: string) => {
-    logger.info(`Received ${signal}. Shutting down gracefully...`);
-    server.close(() => {
-      logger.info('HTTP server closed.');
-      process.exit(0);
-    });
-
-    // Force close after 10s
-    setTimeout(() => {
-      logger.error('Could not close connections in time, forcefully shutting down');
-      process.exit(1);
-    }, 10000);
-  };
-
-  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM', 0));
+  process.on('SIGINT', () => void shutdown('SIGINT', 0));
 }
 
 bootstrap().catch((err) => {
   logger.error('Fatal bootstrap error:', err);
   process.exit(1);
 });
-

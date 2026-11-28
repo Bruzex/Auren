@@ -4,9 +4,13 @@
   "description": "Production-ready Node.js + Express + Socket.io backend for Auren Social App",
   "main": "dist/server.js",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "rm -rf dist && tsc",
+    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc",
+    "lint": "tsc --noEmit",
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seed.ts"
   },
@@ -45,7 +49,6 @@
     "@types/morgan": "^1.9.9",
     "@types/multer": "^1.4.12",
     "@types/node": "^22.10.1",
-    "rimraf": "^6.0.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

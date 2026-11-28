@@ -1,9 +1,9 @@
-import React from 'react';
+import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { AurenMark } from '../AurenMark';
 
-export function ProtectedRoute({ children }: { children?: React.ReactNode }) {
+export function ProtectedRoute({ children }: { children?: ReactNode }) {
   const { user, token, isLoading } = useAuth();
   const location = useLocation();
 
@@ -21,10 +21,9 @@ export function ProtectedRoute({ children }: { children?: React.ReactNode }) {
     );
   }
 
-  if (!user && !token) {
+  if (!user || !token) {
     return <Navigate to="/auth" state={{ from: location }} replace />;
   }
 
   return children ? <>{children}</> : null;
 }
-

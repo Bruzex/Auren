@@ -6,6 +6,7 @@ import { SegmentedControl } from '../SegmentedControl';
 import { roomDurations } from '../../data/rooms';
 import { splitRoomCode } from '../../utils/roomCode';
 import { roomService } from '../../services/rooms';
+import { getApiErrorMessage } from '../../services/api';
 
 type Duration = (typeof roomDurations)[number]['value'];
 
@@ -21,6 +22,7 @@ export function CreateRoomCard({ code, onCreate, onEnter }: CreateRoomCardProps)
   const [duration, setDuration] = useState<Duration>('24h');
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const durationLabel = roomDurations.find((d) => d.value === duration)?.label ?? '';
 
   const copy = () => {
@@ -33,10 +35,11 @@ export function CreateRoomCard({ code, onCreate, onEnter }: CreateRoomCardProps)
   const handleCreate = async () => {
     try {
       setLoading(true);
+      setError(null);
       const res = await roomService.createRoom('Secret Room', duration);
       onCreate(res.code);
     } catch (err) {
-      console.warn('Failed to create room:', err);
+      setError(getApiErrorMessage(err, 'Failed to create room. Please try again.'));
     } finally {
       setLoading(false);
     }
@@ -75,6 +78,7 @@ export function CreateRoomCard({ code, onCreate, onEnter }: CreateRoomCardProps)
                 ariaLabel="Room duration"
               />
             </div>
+            {error && <p className="mt-3 text-[13px] text-danger">{error}</p>}
             <Button
               size="lg"
               disabled={loading}

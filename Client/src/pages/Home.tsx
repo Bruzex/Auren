@@ -1,6 +1,6 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { BellIcon, CameraIcon } from 'lucide-react';
+import { BellIcon, CameraIcon, Loader2Icon } from 'lucide-react';
 import { StoriesRow } from '../components/stories/StoriesRow';
 import { StoryViewer } from '../components/stories/StoryViewer';
 import { ConversationRow } from '../components/chat/ConversationRow';
@@ -11,14 +11,17 @@ import { iconButtonStyles } from '../components/IconButton';
 import { useAuth } from '../context/AuthContext';
 import { storyService } from '../services/stories';
 import { chatService } from '../services/chat';
-import { getSocket } from '../services/socket';
+import { getApiErrorMessage } from '../services/api';
+import { subscribeSocket } from '../services/socket';
 import { formatToday, greeting } from '../utils/time';
-import type { Story, Conversation, UserStoryGroup } from '../types/social';
+import type { Conversation, UserStoryGroup } from '../types/social';
 
 export function Home() {
   const { user, stats } = useAuth();
   const [storyGroups, setStoryGroups] = useState<UserStoryGroup[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
 
   const now = new Date();
@@ -26,6 +29,7 @@ export function Home() {
 
   const loadData = useCallback(async () => {
     try {
+      setError(null);
       const [feedGroups, chatList] = await Promise.all([
         storyService.getStoriesFeed(),
         chatService.getConversations(),
@@ -33,32 +37,62 @@ export function Home() {
       setStoryGroups(feedGroups);
       setConversations(chatList);
     } catch (err) {
-      console.warn('Error loading home data:', err);
+      setError(getApiErrorMessage(err, 'Unable to load latest feed.'));
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
+    void loadData();
 
-    const socket = getSocket();
-    if (!socket) return;
+    let activeSocket: Parameters<Parameters<typeof subscribeSocket>[0]>[0] = null;
 
-    const handleUpdate = () => {
-      loadData();
+    const handleUserStatus = (data: { userId: string; isOnline: boolean }) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.userId === data.userId && c.user
+            ? { ...c, user: { ...c.user, online: data.isOnline } }
+            : c
+        )
+      );
+      setStoryGroups((prev) =>
+        prev.map((g) =>
+          g.userId === data.userId
+            ? { ...g, user: { ...g.user, online: data.isOnline } }
+            : g
+        )
+      );
     };
 
-    socket.on('new_message', handleUpdate);
-    socket.on('conversation_updated', handleUpdate);
-    socket.on('new_story', handleUpdate);
+    const unsubscribe = subscribeSocket((socket) => {
+      if (activeSocket && activeSocket !== socket) {
+        activeSocket.off('new_message', loadData);
+        activeSocket.off('conversation_updated', loadData);
+        activeSocket.off('new_story', loadData);
+        activeSocket.off('user_status', handleUserStatus);
+      }
+      activeSocket = socket;
+      if (socket) {
+        socket.on('new_message', loadData);
+        socket.on('conversation_updated', loadData);
+        socket.on('new_story', loadData);
+        socket.on('user_status', handleUserStatus);
+      }
+    });
 
     return () => {
-      socket.off('new_message', handleUpdate);
-      socket.off('conversation_updated', handleUpdate);
-      socket.off('new_story', handleUpdate);
+      unsubscribe();
+      if (activeSocket) {
+        activeSocket.off('new_message', loadData);
+        activeSocket.off('conversation_updated', loadData);
+        activeSocket.off('new_story', loadData);
+        activeSocket.off('user_status', handleUserStatus);
+      }
     };
   }, [loadData]);
 
-  const markViewed = async (id: string) => {
+  const markViewed = useCallback(async (id: string) => {
     setStoryGroups((prev) =>
       prev.map((g) => {
         const hasStory = g.stories.some((s) => s.id === id);
@@ -71,10 +105,8 @@ export function Home() {
         };
       })
     );
-    try {
-      await storyService.viewStory(id);
-    } catch {}
-  };
+    await storyService.viewStory(id);
+  }, []);
 
   const displayName = user?.name ? user.name.split(' ')[0] : 'there';
 
@@ -98,7 +130,7 @@ export function Home() {
           >
             <BellIcon className="h-5 w-5" strokeWidth={1.6} />
             {(stats?.unreadNotificationsCount ?? 0) > 0 && (
-              <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-accent glow-accent" />
+              <span className="glow-accent absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-accent" />
             )}
           </Link>
           <Link to="/story/new" aria-label="New story" className={`${iconButtonStyles()} md:hidden`}>
@@ -132,7 +164,22 @@ export function Home() {
             </Link>
           </div>
           <div className="glass rounded-[26px] p-2">
-            {conversations.length > 0 ? (
+            {loading ? (
+              <div className="flex h-32 items-center justify-center">
+                <Loader2Icon className="h-6 w-6 animate-spin text-accent-soft" />
+              </div>
+            ) : error ? (
+              <div className="p-6 text-center">
+                <p className="text-[14px] text-danger">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadData()}
+                  className="mt-2 text-[13px] font-medium text-accent-soft hover:underline"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : conversations.length > 0 ? (
               conversations
                 .slice(0, 6)
                 .map((conversation) => (

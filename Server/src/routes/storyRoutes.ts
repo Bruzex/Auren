@@ -8,18 +8,19 @@ import {
   getStoryLikes,
   deleteStory,
 } from '../controllers/storyController.js';
-import { authenticate, optionalAuthenticate } from '../middleware/auth.js';
+import { authenticate } from '../middleware/auth.js';
 import { upload } from '../middleware/upload.js';
 
 const router = Router();
 
-router.post('/', authenticate, upload.single('media'), createStory);
-router.get('/feed', authenticate, getStoriesFeed);
-router.get('/user/:userId', optionalAuthenticate, getUserStories);
-router.post('/:id/view', authenticate, viewStory);
-router.post('/:id/like', authenticate, likeStory);
-router.get('/:id/likes', authenticate, getStoryLikes);
-router.delete('/:id', authenticate, deleteStory);
+router.use(authenticate);
+
+router.post('/', upload.single('media'), createStory);
+router.get('/feed', getStoriesFeed);
+router.get('/user/:userId', getUserStories);
+router.post('/:id/view', viewStory);
+router.post('/:id/like', likeStory);
+router.get('/:id/likes', getStoryLikes);
+router.delete('/:id', deleteStory);
 
 export default router;
-

@@ -1,16 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { SendIcon, UsersIcon, XIcon, ShieldCheckIcon } from 'lucide-react';
-import { getSocket } from '../../services/socket';
-import { RoomDetails } from '../../services/rooms';
+import { connectSocket, getSocket, subscribeSocket } from '../../services/socket';
+import type { RoomDetails, RoomMessage } from '../../services/rooms';
 import { EmojiPickerButton } from '../chat/EmojiPickerButton';
-
-interface MessageItem {
-  id: string;
-  alias: string;
-  content: string;
-  createdAt: string | Date;
-}
 
 interface AnonymousRoomChatProps {
   room: RoomDetails;
@@ -18,11 +11,10 @@ interface AnonymousRoomChatProps {
 }
 
 export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
-  const [messages, setMessages] = useState<MessageItem[]>(
-    (room.messages as any[]) || []
-  );
+  const [messages, setMessages] = useState<RoomMessage[]>(room.messages || []);
   const [input, setInput] = useState('');
   const [peopleCount, setPeopleCount] = useState(room.participantsCount || 1);
+  const [roomError, setRoomError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -46,31 +38,52 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
   };
 
   useEffect(() => {
-    const socket = getSocket();
-    if (!socket) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
-    socket.emit('join_anonymous_room', {
-      code: room.code,
-      alias: room.alias,
-    });
+  useEffect(() => {
+    if (!getSocket()) {
+      connectSocket();
+    }
 
-    const handleNewMessage = (msg: MessageItem) => {
-      setMessages((prev) => [...prev, msg]);
+    let currentSocket: ReturnType<typeof getSocket> = null;
+
+    const handleNewMessage = (msg: RoomMessage) => {
+      setMessages((prev) => {
+        if (msg.id && prev.some((m) => m.id === msg.id)) return prev;
+        return [...prev, msg];
+      });
     };
 
     const handleUserJoined = (data: { alias: string; peopleCount: number }) => {
       setPeopleCount(data.peopleCount);
     };
 
-    const handleUserLeft = (data: { alias: string; peopleCount: number }) => {
+    const handleUserLeft = (data: { alias?: string; peopleCount: number }) => {
       setPeopleCount(data.peopleCount);
     };
 
-    socket.on('new_room_message', handleNewMessage);
-    socket.on('room_user_joined', handleUserJoined);
-    socket.on('room_user_left', handleUserLeft);
+    const handleRoomError = (data: { message?: string }) => {
+      setRoomError(data.message || 'Room connection error.');
+    };
 
-    return () => {
+    const attach = (socket: NonNullable<ReturnType<typeof getSocket>>) => {
+      socket.emit('join_anonymous_room', {
+        code: room.code,
+        alias: room.alias,
+      });
+      socket.on('new_room_message', handleNewMessage);
+      socket.on('room_user_joined', handleUserJoined);
+      socket.on('room_user_left', handleUserLeft);
+      socket.on('room_error', handleRoomError);
+    };
+
+    const detach = (socket: ReturnType<typeof getSocket>) => {
+      if (!socket) return;
       socket.emit('leave_anonymous_room', {
         code: room.code,
         alias: room.alias,
@@ -78,6 +91,23 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
       socket.off('new_room_message', handleNewMessage);
       socket.off('room_user_joined', handleUserJoined);
       socket.off('room_user_left', handleUserLeft);
+      socket.off('room_error', handleRoomError);
+    };
+
+    const unsubscribe = subscribeSocket((socket) => {
+      if (currentSocket && currentSocket !== socket) {
+        detach(currentSocket);
+      }
+      currentSocket = socket;
+      if (socket) {
+        detach(socket);
+        attach(socket);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      detach(currentSocket);
     };
   }, [room.code, room.alias]);
 
@@ -90,14 +120,12 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
     e.preventDefault();
     if (!input.trim()) return;
 
-    const socket = getSocket();
-    if (socket) {
-      socket.emit('send_room_message', {
-        code: room.code,
-        alias: room.alias,
-        content: input.trim(),
-      });
-    }
+    const socket = getSocket() || connectSocket();
+    socket.emit('send_room_message', {
+      code: room.code,
+      alias: room.alias,
+      content: input.trim(),
+    });
 
     setInput('');
   };
@@ -110,19 +138,19 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xl p-4"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xl"
       >
         <motion.div
           initial={{ scale: 0.95, opacity: 0, y: 12 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
           exit={{ scale: 0.95, opacity: 0, y: 12 }}
-          className="glass-strong flex h-[90vh] w-full max-w-2xl flex-col rounded-[32px] overflow-hidden border border-white/10 shadow-2xl"
+          className="glass-strong flex h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[32px] border border-white/10 shadow-2xl"
         >
           {/* Header */}
           <header className="flex items-center justify-between border-b border-hairline px-6 py-4">
             <div>
               <div className="flex items-center gap-2">
-                <span className="font-mono text-[13px] font-semibold tracking-wider text-iris-soft uppercase">
+                <span className="font-mono text-[13px] font-semibold uppercase tracking-wider text-iris-soft">
                   {room.code}
                 </span>
                 <span className="text-label-tertiary">·</span>
@@ -139,7 +167,8 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
             <button
               type="button"
               onClick={onClose}
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-white hover:bg-white/[0.12] transition-colors"
+              aria-label="Leave room"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/[0.06] text-white transition-colors hover:bg-white/[0.12]"
             >
               <XIcon className="h-5 w-5" />
             </button>
@@ -148,12 +177,18 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
           {/* Messages */}
           <div
             ref={scrollRef}
-            className="thin-scroll min-h-0 flex-1 overflow-y-auto px-6 py-4 flex flex-col gap-3"
+            className="thin-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 py-4"
           >
             <div className="mx-auto flex items-center gap-1.5 rounded-full bg-white/[0.04] px-3.5 py-1.5 text-[12px] text-label-tertiary">
               <ShieldCheckIcon className="h-3.5 w-3.5 text-online" />
               Messages evaporate automatically when the room closes
             </div>
+
+            {roomError && (
+              <p className="mx-auto rounded-full bg-danger/15 px-3.5 py-1 text-[12px] text-danger">
+                {roomError}
+              </p>
+            )}
 
             {messages.map((m, i) => {
               const isMe = m.alias === room.alias;
@@ -162,14 +197,14 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
                   key={m.id || i}
                   className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                 >
-                  <span className="text-[11px] font-mono text-label-tertiary px-1 mb-0.5">
+                  <span className="mb-0.5 px-1 font-mono text-[11px] text-label-tertiary">
                     {isMe ? 'You' : m.alias}
                   </span>
                   <div
-                    className={`max-w-[75%] rounded-[18px] px-4 py-2.5 text-[15px] ${
+                    className={`max-w-[75%] break-words rounded-[18px] px-4 py-2.5 text-[15px] ${
                       isMe
-                        ? 'bubble-sent text-white rounded-br-sm'
-                        : 'bubble-received text-label rounded-bl-sm'
+                        ? 'bubble-sent rounded-br-sm text-white'
+                        : 'bubble-received rounded-bl-sm text-label'
                     }`}
                   >
                     {m.content}
@@ -180,11 +215,8 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
           </div>
 
           {/* Input */}
-          <form
-            onSubmit={handleSend}
-            className="border-t border-hairline p-4 flex items-center gap-2"
-          >
-            <div className="glass-pill flex flex-1 items-center gap-2 rounded-full pl-2.5 pr-4 py-1.5 focus-within:border-accent/40">
+          <form onSubmit={handleSend} className="flex items-center gap-2 border-t border-hairline p-4">
+            <div className="glass-pill flex flex-1 items-center gap-2 rounded-full py-1.5 pl-2.5 pr-4 focus-within:border-accent/40">
               <EmojiPickerButton onSelect={handleSelectEmoji} />
               <input
                 ref={inputRef}
@@ -197,7 +229,8 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
             <button
               type="submit"
               disabled={!input.trim()}
-              className="btn-accent flex h-11 w-11 items-center justify-center rounded-full disabled:opacity-40 transition-transform active:scale-95 shrink-0"
+              aria-label="Send anonymous message"
+              className="btn-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 disabled:opacity-40"
             >
               <SendIcon className="h-4 w-4" />
             </button>
@@ -207,4 +240,3 @@ export function AnonymousRoomChat({ room, onClose }: AnonymousRoomChatProps) {
     </AnimatePresence>
   );
 }
-

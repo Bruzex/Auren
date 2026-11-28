@@ -1,10 +1,10 @@
-import React from 'react';
+import type { ReactNode } from 'react';
 
 type PageHeaderProps = {
   title: string;
   eyebrow?: string;
   subtitle?: string;
-  actions?: React.ReactNode;
+  actions?: ReactNode;
 };
 
 export function PageHeader({ title, eyebrow, subtitle, actions }: PageHeaderProps) {

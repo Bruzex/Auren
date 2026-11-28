@@ -1,13 +1,23 @@
-import { Response } from 'express';
-import mongoose from 'mongoose';
+import { Response, NextFunction } from 'express';
+import { z } from 'zod';
 import { Conversation } from '../models/Conversation.js';
 import { Message } from '../models/Message.js';
 import { User } from '../models/User.js';
 import { AuthRequest } from '../middleware/auth.js';
 import { getIO } from '../sockets/index.js';
-import { processUploadedFile } from '../middleware/upload.js';
+import { cleanupTempFile, processUploadedFile } from '../middleware/upload.js';
+import { isValidObjectId } from '../utils/security.js';
 
-export async function getConversations(req: AuthRequest, res: Response): Promise<void> {
+const sendMessageSchema = z.object({
+  text: z.string().trim().max(4000, 'Message cannot exceed 4000 characters').optional(),
+  type: z.enum(['text', 'image', 'voice']).optional(),
+});
+
+export async function getConversations(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const currentUserId = req.user!._id;
 
@@ -18,9 +28,9 @@ export async function getConversations(req: AuthRequest, res: Response): Promise
       .populate('participants', 'username fullName avatar isOnline lastSeen');
 
     const formatted = conversations.map((conv) => {
-      const otherUser: any = conv.participants.find(
-        (p: any) => p._id.toString() !== currentUserId.toString()
-      ) || conv.participants[0];
+      const otherUser: any =
+        conv.participants.find((p: any) => p._id.toString() !== currentUserId.toString()) ||
+        conv.participants[0];
 
       const unread = conv.unreadCounts?.get(currentUserId.toString()) || 0;
       const isMuted = conv.mutedBy?.some((id) => id.toString() === currentUserId.toString());
@@ -45,28 +55,28 @@ export async function getConversations(req: AuthRequest, res: Response): Promise
       };
     });
 
-    res.status(200).json({
-      success: true,
-      data: formatted,
-    });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error fetching conversations',
-    });
+    res.status(200).json({ success: true, data: formatted });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getOrCreateConversation(req: AuthRequest, res: Response): Promise<void> {
+export async function getOrCreateConversation(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const currentUserId = req.user!._id;
     const { userId: targetUserId } = req.params;
 
+    if (!isValidObjectId(targetUserId)) {
+      res.status(400).json({ success: false, message: 'Invalid user identifier.' });
+      return;
+    }
+
     if (currentUserId.toString() === targetUserId) {
-      res.status(400).json({
-        success: false,
-        message: 'Cannot chat with yourself.',
-      });
+      res.status(400).json({ success: false, message: 'Cannot chat with yourself.' });
       return;
     }
 
@@ -74,23 +84,18 @@ export async function getOrCreateConversation(req: AuthRequest, res: Response): 
       'username fullName avatar isOnline lastSeen followers following'
     );
     if (!targetUser) {
-      res.status(404).json({
-        success: false,
-        message: 'Target user not found',
-      });
+      res.status(404).json({ success: false, message: 'Target user not found' });
       return;
     }
 
-    // Mutual follow restriction: both users must follow each other
     const userFollowsTarget = req.user!.following.some(
       (id) => id.toString() === targetUser._id.toString()
     );
     const targetFollowsUser = targetUser.following.some(
       (id) => id.toString() === currentUserId.toString()
     );
-    const isMutual = userFollowsTarget && targetFollowsUser;
 
-    if (!isMutual) {
+    if (!(userFollowsTarget && targetFollowsUser)) {
       res.status(403).json({
         success: false,
         message: 'You need to follow each other first before starting a chat.',
@@ -105,7 +110,10 @@ export async function getOrCreateConversation(req: AuthRequest, res: Response): 
     if (!conversation) {
       conversation = await Conversation.create({
         participants: [currentUserId, targetUser._id],
-        unreadCounts: new Map([[currentUserId.toString(), 0], [targetUserId, 0]]),
+        unreadCounts: new Map([
+          [currentUserId.toString(), 0],
+          [targetUserId, 0],
+        ]),
       });
       await conversation.populate('participants', 'username fullName avatar isOnline lastSeen');
     }
@@ -130,23 +138,35 @@ export async function getOrCreateConversation(req: AuthRequest, res: Response): 
         unread,
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error retrieving conversation',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getMessages(req: AuthRequest, res: Response): Promise<void> {
+export async function getMessages(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const currentUserId = req.user!._id;
     const { conversationId } = req.params;
-    const page = parseInt(req.query.page as string, 10) || 1;
-    const limit = parseInt(req.query.limit as string, 10) || 50;
+
+    if (!isValidObjectId(conversationId)) {
+      res.status(400).json({ success: false, message: 'Invalid conversation identifier.' });
+      return;
+    }
+
+    const parsedPage = parseInt(req.query.page as string, 10);
+    const parsedLimit = parseInt(req.query.limit as string, 10);
+    const page = Number.isNaN(parsedPage) ? 1 : Math.max(1, parsedPage);
+    const limit = Number.isNaN(parsedLimit) ? 50 : Math.min(100, Math.max(1, parsedLimit));
 
     const conversation = await Conversation.findById(conversationId);
-    if (!conversation || !conversation.participants.some((p) => p.toString() === currentUserId.toString())) {
+    if (
+      !conversation ||
+      !conversation.participants.some((p) => p.toString() === currentUserId.toString())
+    ) {
       res.status(404).json({
         success: false,
         message: 'Conversation not found or access denied',
@@ -154,14 +174,15 @@ export async function getMessages(req: AuthRequest, res: Response): Promise<void
       return;
     }
 
-    const total = await Message.countDocuments({ conversation: conversationId });
-    const messages = await Message.find({ conversation: conversationId })
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .populate('sender', 'username fullName avatar');
+    const [total, messages] = await Promise.all([
+      Message.countDocuments({ conversation: conversationId }),
+      Message.find({ conversation: conversationId })
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .populate('sender', 'username fullName avatar'),
+    ]);
 
-    // Return in chronological order
     const formatted = messages.reverse().map((msg: any) => ({
       id: msg.id,
       from: msg.sender?.id === currentUserId.toString() ? 'me' : 'them',
@@ -190,22 +211,44 @@ export async function getMessages(req: AuthRequest, res: Response): Promise<void
         },
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error fetching messages',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function sendMessage(req: AuthRequest, res: Response): Promise<void> {
+export async function sendMessage(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const currentUserId = req.user!._id;
     const { conversationId } = req.params;
-    const { text, type = 'text' } = req.body;
+
+    if (!isValidObjectId(conversationId)) {
+      cleanupTempFile(req.file);
+      res.status(400).json({ success: false, message: 'Invalid conversation identifier.' });
+      return;
+    }
+
+    const parsed = sendMessageSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      cleanupTempFile(req.file);
+      res.status(400).json({
+        success: false,
+        message: parsed.error.errors[0]?.message || 'Invalid message payload.',
+      });
+      return;
+    }
+
+    const { text = '', type = 'text' } = parsed.data;
 
     const conversation = await Conversation.findById(conversationId);
-    if (!conversation || !conversation.participants.some((p) => p.toString() === currentUserId.toString())) {
+    if (
+      !conversation ||
+      !conversation.participants.some((p) => p.toString() === currentUserId.toString())
+    ) {
+      cleanupTempFile(req.file);
       res.status(404).json({
         success: false,
         message: 'Conversation not found or access denied',
@@ -214,11 +257,15 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
     }
 
     let mediaUrl: string | undefined;
+    let resolvedType: 'text' | 'image' | 'voice' = type;
     if (req.file) {
       mediaUrl = await processUploadedFile(req.file, 'chat');
+      resolvedType = req.file.mimetype.startsWith('audio') ? 'voice' : 'image';
     }
 
-    const content = text || (mediaUrl ? (type === 'image' ? 'Sent a photo' : 'Sent an attachment') : '');
+    const content =
+      text ||
+      (mediaUrl ? (resolvedType === 'image' ? 'Sent a photo' : 'Sent an attachment') : '');
     if (!content && !mediaUrl) {
       res.status(400).json({
         success: false,
@@ -231,13 +278,12 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
       sender: currentUserId,
       conversation: conversation._id,
       content,
-      type: mediaUrl ? (req.file?.mimetype.startsWith('audio') ? 'voice' : 'image') : type,
+      type: resolvedType,
       mediaUrl,
       seen: false,
       seenBy: [currentUserId],
     });
 
-    // Update conversation
     conversation.lastMessage = {
       text: content,
       sender: currentUserId,
@@ -245,7 +291,6 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
       type: message.type,
     };
 
-    // Increment unread count for other participants
     conversation.participants.forEach((p) => {
       const pid = p.toString();
       if (pid !== currentUserId.toString()) {
@@ -273,17 +318,13 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
       },
     };
 
-    // Real-time broadcast
     try {
       const io = getIO();
-      // Broadcast to active chat room
       io.to(`chat:${conversationId}`).emit('new_message', {
         ...formattedMessage,
         conversationId,
-        senderId: req.user!.id,
       });
 
-      // Notify each recipient in their personal room
       conversation.participants.forEach((p) => {
         if (p.toString() !== currentUserId.toString()) {
           io.to(`user:${p.toString()}`).emit('conversation_updated', {
@@ -297,36 +338,43 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
           });
         }
       });
-    } catch { }
+    } catch {
+      // Socket unavailable outside HTTP+WS runtime
+    }
 
-    res.status(201).json({
-      success: true,
-      data: formattedMessage,
-    });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error sending message',
-    });
+    res.status(201).json({ success: true, data: formattedMessage });
+  } catch (error) {
+    cleanupTempFile(req.file);
+    next(error);
   }
 }
 
-export async function markConversationAsSeen(req: AuthRequest, res: Response): Promise<void> {
+export async function markConversationAsSeen(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const currentUserId = req.user!._id;
     const { conversationId } = req.params;
 
-    const conversation = await Conversation.findById(conversationId);
-    if (!conversation) {
-      res.status(404).json({ success: false, message: 'Conversation not found' });
+    if (!isValidObjectId(conversationId)) {
+      res.status(400).json({ success: false, message: 'Invalid conversation identifier.' });
       return;
     }
 
-    // Reset unread count for current user
+    const conversation = await Conversation.findById(conversationId);
+    if (
+      !conversation ||
+      !conversation.participants.some((p) => p.toString() === currentUserId.toString())
+    ) {
+      res.status(404).json({ success: false, message: 'Conversation not found or access denied' });
+      return;
+    }
+
     conversation.unreadCounts?.set(currentUserId.toString(), 0);
     await conversation.save();
 
-    // Mark messages as seen
     await Message.updateMany(
       {
         conversation: conversationId,
@@ -345,17 +393,15 @@ export async function markConversationAsSeen(req: AuthRequest, res: Response): P
         conversationId,
         seenBy: currentUserId.toString(),
       });
-    } catch { }
+    } catch {
+      // Socket unavailable outside HTTP+WS runtime
+    }
 
     res.status(200).json({
       success: true,
       message: 'Messages marked as seen',
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error marking messages as seen',
-    });
+  } catch (error) {
+    next(error);
   }
 }
-

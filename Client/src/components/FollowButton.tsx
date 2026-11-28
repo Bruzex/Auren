@@ -1,4 +1,3 @@
-import React from 'react';
 import { buttonStyles } from './Button';
 import type { FollowStatus } from '../types/social';
 
@@ -30,6 +29,7 @@ export function FollowButton({ status, onToggle, name }: FollowButtonProps) {
 
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function nextFollowStatus(status: FollowStatus): FollowStatus {
   return status === 'follow' ? 'requested' : 'follow';
 }

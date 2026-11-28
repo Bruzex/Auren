@@ -1,9 +1,9 @@
-import React from 'react';
+import type { ButtonHTMLAttributes } from 'react';
 
 type ButtonVariant = 'primary' | 'glass' | 'ghost' | 'danger';
 type ButtonSize = 'sm' | 'md' | 'lg';
 
-type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant;
   size?: ButtonSize;
 };
@@ -24,6 +24,7 @@ const variants: Record<ButtonVariant, string> = {
   danger: 'glass-pill text-danger hover:bg-danger/10'
 };
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function buttonStyles(variant: ButtonVariant = 'primary', size: ButtonSize = 'md'): string {
   return `${base} ${sizes[size]} ${variants[variant]}`;
 }

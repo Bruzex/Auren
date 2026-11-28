@@ -1,23 +1,28 @@
-import { Response } from 'express';
-import mongoose from 'mongoose';
-import { User, IUser } from '../models/User.js';
+import { Response, NextFunction } from 'express';
+import { User } from '../models/User.js';
 import { FollowRequest } from '../models/FollowRequest.js';
 import { Notification } from '../models/Notification.js';
 import { Story } from '../models/Story.js';
 import { AuthRequest } from '../middleware/auth.js';
 import { getIO } from '../sockets/index.js';
+import { escapeRegExp, isValidObjectId } from '../utils/security.js';
 
-export async function searchUsers(req: AuthRequest, res: Response): Promise<void> {
+export async function searchUsers(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
-    const q = ((req.query.q as string) || '').trim();
-    const currentUserId = req.user?._id;
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
+    const q = rawQuery.trim().slice(0, 64);
+    const currentUserId = req.user!._id;
 
     if (!q) {
       res.status(200).json({ success: true, data: [] });
       return;
     }
 
-    const regex = new RegExp(q, 'i');
+    const regex = new RegExp(escapeRegExp(q), 'i');
     const users = await User.find({
       $and: [
         { _id: { $ne: currentUserId } },
@@ -27,64 +32,54 @@ export async function searchUsers(req: AuthRequest, res: Response): Promise<void
       .limit(20)
       .select('username fullName avatar bio isOnline lastSeen followers following isPrivate');
 
-    // Determine follow status & mutuals for each user
-    const results = await Promise.all(
-      users.map(async (u) => {
-        let followStatus: 'follow' | 'requested' | 'following' = 'follow';
+    const pendingRequests = await FollowRequest.find({
+      from: currentUserId,
+      to: { $in: users.map((u) => u._id) },
+      status: 'pending',
+    }).select('to');
+    const pendingTargetSet = new Set(pendingRequests.map((r) => r.to.toString()));
+    const myFollowingSet = new Set(req.user!.following.map((id) => id.toString()));
 
-        if (currentUserId) {
-          if (u.followers.some((f) => f.toString() === currentUserId.toString())) {
-            followStatus = 'following';
-          } else {
-            const hasPending = await FollowRequest.exists({
-              from: currentUserId,
-              to: u._id,
-              status: 'pending',
-            });
-            if (hasPending) {
-              followStatus = 'requested';
-            }
-          }
-        }
+    const results = users.map((u) => {
+      let followStatus: 'follow' | 'requested' | 'following' = 'follow';
+      if (u.followers.some((f) => f.toString() === currentUserId.toString())) {
+        followStatus = 'following';
+      } else if (pendingTargetSet.has(u._id.toString())) {
+        followStatus = 'requested';
+      }
 
-        // Calculate mutual friends
-        const myFollowingSet = new Set(req.user?.following.map((id) => id.toString()) || []);
-        const mutuals = u.followers.filter((f) => myFollowingSet.has(f.toString())).length;
+      const mutuals = u.followers.filter((f) => myFollowingSet.has(f.toString())).length;
+      const isMutual =
+        followStatus === 'following' &&
+        u.following.some((f) => f.toString() === currentUserId.toString());
 
-        const userFollowsTarget = followStatus === 'following';
-        const targetFollowsUser = u.following.some((f) => f.toString() === currentUserId?.toString());
-        const isMutual = userFollowsTarget && targetFollowsUser;
-
-        return {
-          id: u.id,
-          name: u.fullName,
-          username: u.username,
-          avatar: u.avatar,
-          bio: u.bio,
-          online: u.isOnline,
-          lastSeen: u.lastSeen,
-          mutuals,
-          isMutual,
-          followStatus,
-        };
-      })
-    );
-
-    res.status(200).json({
-      success: true,
-      data: results,
+      return {
+        id: u.id,
+        name: u.fullName,
+        username: u.username,
+        avatar: u.avatar,
+        bio: u.bio,
+        online: u.isOnline,
+        lastSeen: u.lastSeen,
+        mutuals,
+        isMutual,
+        followStatus,
+      };
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error searching users',
-    });
+
+    res.status(200).json({ success: true, data: results });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getSuggestedUsers(req: AuthRequest, res: Response): Promise<void> {
+export async function getSuggestedUsers(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
-    const currentUserId = req.user?._id;
+    const currentUserId = req.user!._id;
     const followingIds = req.user?.following || [];
 
     const suggested = await User.find({
@@ -93,57 +88,49 @@ export async function getSuggestedUsers(req: AuthRequest, res: Response): Promis
       .limit(10)
       .select('username fullName avatar bio isOnline lastSeen followers following isPrivate');
 
-    const results = await Promise.all(
-      suggested.map(async (u) => {
-        let followStatus: 'follow' | 'requested' | 'following' = 'follow';
-        if (currentUserId) {
-          const hasPending = await FollowRequest.exists({
-            from: currentUserId,
-            to: u._id,
-            status: 'pending',
-          });
-          if (hasPending) followStatus = 'requested';
-        }
+    const pendingRequests = await FollowRequest.find({
+      from: currentUserId,
+      to: { $in: suggested.map((u) => u._id) },
+      status: 'pending',
+    }).select('to');
+    const pendingTargetSet = new Set(pendingRequests.map((r) => r.to.toString()));
+    const myFollowingSet = new Set(followingIds.map((id) => id.toString()));
 
-        const myFollowingSet = new Set(req.user?.following.map((id) => id.toString()) || []);
-        const mutuals = u.followers.filter((f) => myFollowingSet.has(f.toString())).length;
+    const results = suggested.map((u) => {
+      const followStatus = pendingTargetSet.has(u._id.toString()) ? 'requested' : 'follow';
+      const mutuals = u.followers.filter((f) => myFollowingSet.has(f.toString())).length;
 
-        const isMutual = false;
-
-        return {
-          id: u.id,
-          name: u.fullName,
-          username: u.username,
-          avatar: u.avatar,
-          bio: u.bio,
-          online: u.isOnline,
-          lastSeen: u.lastSeen,
-          mutuals,
-          isMutual,
-          followStatus,
-        };
-      })
-    );
-
-    res.status(200).json({
-      success: true,
-      data: results,
+      return {
+        id: u.id,
+        name: u.fullName,
+        username: u.username,
+        avatar: u.avatar,
+        bio: u.bio,
+        online: u.isOnline,
+        lastSeen: u.lastSeen,
+        mutuals,
+        isMutual: false,
+        followStatus,
+      };
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error getting suggested users',
-    });
+
+    res.status(200).json({ success: true, data: results });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getUserProfile(req: AuthRequest, res: Response): Promise<void> {
+export async function getUserProfile(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { username } = req.params;
-    const currentUserId = req.user?._id;
+    const currentUserId = req.user!._id;
 
     let user = await User.findOne({ username: username.toLowerCase() });
-    if (!user && mongoose.Types.ObjectId.isValid(username)) {
+    if (!user && isValidObjectId(username)) {
       user = await User.findById(username);
     }
 
@@ -155,8 +142,9 @@ export async function getUserProfile(req: AuthRequest, res: Response): Promise<v
       return;
     }
 
+    const isSelf = currentUserId.toString() === user.id;
     let followStatus: 'follow' | 'requested' | 'following' = 'follow';
-    if (currentUserId && currentUserId.toString() !== user.id) {
+    if (!isSelf) {
       if (user.followers.some((f) => f.toString() === currentUserId.toString())) {
         followStatus = 'following';
       } else {
@@ -169,17 +157,26 @@ export async function getUserProfile(req: AuthRequest, res: Response): Promise<v
       }
     }
 
-    const activeStoriesCount = await Story.countDocuments({
-      user: user._id,
-      expiresAt: { $gt: new Date() },
-    });
-
-    const myFollowingSet = new Set(req.user?.following.map((id) => id.toString()) || []);
-    const mutuals = user.followers.filter((f) => myFollowingSet.has(f.toString())).length;
-
-    const userFollowsTarget = req.user?.following.some((f) => f.toString() === user._id.toString()) ?? false;
-    const targetFollowsUser = user.following.some((f) => f.toString() === currentUserId?.toString()) ?? false;
+    const userFollowsTarget =
+      req.user!.following.some((f) => f.toString() === user._id.toString()) ?? false;
+    const targetFollowsUser =
+      user.following.some((f) => f.toString() === currentUserId.toString()) ?? false;
     const isMutual = userFollowsTarget && targetFollowsUser;
+
+    let activeStoriesCount = 0;
+    if (isSelf || !user.isPrivate || userFollowsTarget) {
+      const storyQuery: Record<string, unknown> = {
+        user: user._id,
+        expiresAt: { $gt: new Date() },
+      };
+      if (!isSelf && !isMutual) {
+        storyQuery.audience = 'story';
+      }
+      activeStoriesCount = await Story.countDocuments(storyQuery);
+    }
+
+    const myFollowingSet = new Set(req.user!.following.map((id) => id.toString()));
+    const mutuals = user.followers.filter((f) => myFollowingSet.has(f.toString())).length;
 
     res.status(200).json({
       success: true,
@@ -202,18 +199,24 @@ export async function getUserProfile(req: AuthRequest, res: Response): Promise<v
         followStatus,
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error fetching user profile',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function toggleFollow(req: AuthRequest, res: Response): Promise<void> {
+export async function toggleFollow(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const targetUserId = req.params.id;
     const currentUser = req.user!;
+
+    if (!isValidObjectId(targetUserId)) {
+      res.status(400).json({ success: false, message: 'Invalid user identifier.' });
+      return;
+    }
 
     if (currentUser.id === targetUserId) {
       res.status(400).json({
@@ -232,19 +235,11 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    const isFollowing = currentUser.following.some(
-      (id) => id.toString() === targetUserId
-    );
+    const isFollowing = currentUser.following.some((id) => id.toString() === targetUserId);
 
-    // If currently following -> Unfollow
     if (isFollowing) {
-      currentUser.following = currentUser.following.filter(
-        (id) => id.toString() !== targetUserId
-      );
-      targetUser.followers = targetUser.followers.filter(
-        (id) => id.toString() !== currentUser.id
-      );
-
+      currentUser.following = currentUser.following.filter((id) => id.toString() !== targetUserId);
+      targetUser.followers = targetUser.followers.filter((id) => id.toString() !== currentUser.id);
       await Promise.all([currentUser.save(), targetUser.save()]);
 
       res.status(200).json({
@@ -255,7 +250,6 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    // Check if there is already a pending request
     const existingRequest = await FollowRequest.findOne({
       from: currentUser._id,
       to: targetUser._id,
@@ -263,8 +257,13 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
     });
 
     if (existingRequest) {
-      // Cancel request
       await FollowRequest.findByIdAndDelete(existingRequest._id);
+      await Notification.deleteMany({
+        recipient: targetUser._id,
+        sender: currentUser._id,
+        type: 'follow_request',
+      });
+
       res.status(200).json({
         success: true,
         message: `Cancelled follow request to @${targetUser.username}`,
@@ -273,7 +272,6 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    // If target user is private -> Create Follow Request
     if (targetUser.isPrivate) {
       const request = await FollowRequest.create({
         from: currentUser._id,
@@ -281,7 +279,6 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
         status: 'pending',
       });
 
-      // Notification to target user
       await Notification.create({
         recipient: targetUser._id,
         sender: currentUser._id,
@@ -289,7 +286,6 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
         data: { requestId: request._id },
       });
 
-      // Emit live socket event to target user
       try {
         const io = getIO();
         io.to(`user:${targetUser.id}`).emit('new_notification', {
@@ -301,7 +297,9 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
             avatar: currentUser.avatar,
           },
         });
-      } catch {}
+      } catch {
+        // Socket unavailable outside HTTP+WS runtime
+      }
 
       res.status(200).json({
         success: true,
@@ -311,13 +309,10 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
       return;
     }
 
-    // Target user is public -> Follow immediately
     currentUser.following.push(targetUser._id);
     targetUser.followers.push(currentUser._id);
-
     await Promise.all([currentUser.save(), targetUser.save()]);
 
-    // Send notification
     await Notification.create({
       recipient: targetUser._id,
       sender: currentUser._id,
@@ -335,22 +330,25 @@ export async function toggleFollow(req: AuthRequest, res: Response): Promise<voi
           avatar: currentUser.avatar,
         },
       });
-    } catch {}
+    } catch {
+      // Socket unavailable outside HTTP+WS runtime
+    }
 
     res.status(200).json({
       success: true,
       message: `Now following @${targetUser.username}`,
       data: { followStatus: 'following' },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error toggling follow',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getPendingRequests(req: AuthRequest, res: Response): Promise<void> {
+export async function getPendingRequests(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const requests = await FollowRequest.find({
       to: req.user!._id,
@@ -359,40 +357,47 @@ export async function getPendingRequests(req: AuthRequest, res: Response): Promi
       .sort({ createdAt: -1 })
       .populate('from', 'username fullName avatar bio isOnline lastSeen followers');
 
-    const results = requests.map((r: any) => {
-      const sender = r.from;
-      const myFollowingSet = new Set(req.user?.following.map((id) => id.toString()) || []);
-      const mutuals = sender?.followers?.filter((f: any) => myFollowingSet.has(f.toString())).length || 0;
+    const myFollowingSet = new Set(req.user!.following.map((id) => id.toString()));
 
-      return {
-        id: r.id,
-        userId: sender.id,
-        user: {
-          id: sender.id,
-          name: sender.fullName,
-          username: sender.username,
-          avatar: sender.avatar,
-          mutuals,
-        },
-        time: r.createdAt,
-      };
-    });
+    const results = requests
+      .filter((r: any) => Boolean(r.from))
+      .map((r: any) => {
+        const sender = r.from;
+        const mutuals =
+          sender.followers?.filter((f: any) => myFollowingSet.has(f.toString())).length || 0;
 
-    res.status(200).json({
-      success: true,
-      data: results,
-    });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error fetching follow requests',
-    });
+        return {
+          id: r.id,
+          userId: sender.id,
+          user: {
+            id: sender.id,
+            name: sender.fullName,
+            username: sender.username,
+            avatar: sender.avatar,
+            mutuals,
+          },
+          time: r.createdAt,
+        };
+      });
+
+    res.status(200).json({ success: true, data: results });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function acceptFollowRequest(req: AuthRequest, res: Response): Promise<void> {
+export async function acceptFollowRequest(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      res.status(400).json({ success: false, message: 'Invalid request identifier.' });
+      return;
+    }
+
     const request = await FollowRequest.findOne({
       _id: id,
       to: req.user!._id,
@@ -423,7 +428,6 @@ export async function acceptFollowRequest(req: AuthRequest, res: Response): Prom
         await recipient.save();
       }
 
-      // Create notification
       await Notification.create({
         recipient: sender._id,
         sender: recipient._id,
@@ -441,24 +445,32 @@ export async function acceptFollowRequest(req: AuthRequest, res: Response): Prom
             avatar: recipient.avatar,
           },
         });
-      } catch {}
+      } catch {
+        // Socket unavailable outside HTTP+WS runtime
+      }
     }
 
     res.status(200).json({
       success: true,
       message: 'Follow request accepted.',
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error accepting request',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function rejectFollowRequest(req: AuthRequest, res: Response): Promise<void> {
+export async function rejectFollowRequest(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      res.status(400).json({ success: false, message: 'Invalid request identifier.' });
+      return;
+    }
+
     const request = await FollowRequest.findOne({
       _id: id,
       to: req.user!._id,
@@ -480,24 +492,41 @@ export async function rejectFollowRequest(req: AuthRequest, res: Response): Prom
       success: true,
       message: 'Follow request rejected.',
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Error rejecting request',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getFollowers(req: AuthRequest, res: Response): Promise<void> {
+export async function getFollowers(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      res.status(400).json({ success: false, message: 'Invalid user identifier.' });
+      return;
+    }
+
     const user = await User.findById(id).populate(
       'followers',
-      'username fullName avatar bio isOnline lastSeen followers'
+      'username fullName avatar bio isOnline lastSeen'
     );
 
     if (!user) {
       res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+
+    const currentUserId = req.user!._id.toString();
+    const isSelf = user.id === currentUserId;
+    const isFollower = user.followers.some((f: any) => f.id === currentUserId);
+    if (user.isPrivate && !isSelf && !isFollower) {
+      res.status(403).json({
+        success: false,
+        message: 'This account is private. Follow to view followers.',
+      });
       return;
     }
 
@@ -512,21 +541,41 @@ export async function getFollowers(req: AuthRequest, res: Response): Promise<voi
     }));
 
     res.status(200).json({ success: true, data: followers });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getFollowing(req: AuthRequest, res: Response): Promise<void> {
+export async function getFollowing(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { id } = req.params;
+    if (!isValidObjectId(id)) {
+      res.status(400).json({ success: false, message: 'Invalid user identifier.' });
+      return;
+    }
+
     const user = await User.findById(id).populate(
       'following',
-      'username fullName avatar bio isOnline lastSeen followers'
+      'username fullName avatar bio isOnline lastSeen'
     );
 
     if (!user) {
       res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+
+    const currentUserId = req.user!._id.toString();
+    const isSelf = user.id === currentUserId;
+    const isFollower = user.followers.some((f) => f.toString() === currentUserId);
+    if (user.isPrivate && !isSelf && !isFollower) {
+      res.status(403).json({
+        success: false,
+        message: 'This account is private. Follow to view following.',
+      });
       return;
     }
 
@@ -541,8 +590,7 @@ export async function getFollowing(req: AuthRequest, res: Response): Promise<voi
     }));
 
     res.status(200).json({ success: true, data: following });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+  } catch (error) {
+    next(error);
   }
 }
-

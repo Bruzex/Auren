@@ -1,5 +1,12 @@
 import { api } from './api';
 
+export interface RoomMessage {
+  id: string;
+  alias: string;
+  content: string;
+  createdAt: string | Date;
+}
+
 export interface RoomDetails {
   code: string;
   name: string;
@@ -8,12 +15,7 @@ export interface RoomDetails {
   expiresAt: string;
   people?: number;
   participantsCount?: number;
-  messages?: Array<{
-    id: string;
-    alias: string;
-    content: string;
-    createdAt: string;
-  }>;
+  messages?: RoomMessage[];
 }
 
 export const roomService = {
@@ -35,7 +37,10 @@ export const roomService = {
   },
 
   async getRecentRooms(): Promise<Array<{ code: string; name: string; people: number; expiresAt: string }>> {
-    const res = await api.get<{ success: boolean; data: any[] }>('/rooms');
+    const res = await api.get<{
+      success: boolean;
+      data: Array<{ code: string; name: string; people: number; expiresAt: string }>;
+    }>('/rooms');
     return res.data.data;
   },
 
@@ -45,4 +50,3 @@ export const roomService = {
     return res.data.data;
   },
 };
-

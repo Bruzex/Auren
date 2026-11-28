@@ -1,53 +1,92 @@
-import { Response } from 'express';
+import { Response, NextFunction, CookieOptions } from 'express';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { generateToken } from '../utils/jwt.js';
 import { AuthRequest } from '../middleware/auth.js';
-import { processUploadedFile } from '../middleware/upload.js';
+import { cleanupTempFile, processUploadedFile } from '../middleware/upload.js';
 import { Notification } from '../models/Notification.js';
 import { Story } from '../models/Story.js';
+import { ENV } from '../config/environment.js';
+import { isSafeMediaUrl } from '../utils/security.js';
 
 export const registerSchema = z.object({
   body: z.object({
     username: z
       .string()
+      .trim()
       .min(3, 'Username must be at least 3 characters')
       .max(30, 'Username cannot exceed 30 characters')
-      .regex(/^[a-zA-Z0-9._]+$/, 'Username can only contain letters, numbers, dots, and underscores'),
-    email: z.string().email('Please provide a valid email'),
-    password: z.string().min(6, 'Password must be at least 6 characters'),
-    fullName: z.string().min(1, 'Full name is required').max(60),
-    bio: z.string().max(200).optional(),
+      .regex(
+        /^[a-zA-Z0-9._]+$/,
+        'Username can only contain letters, numbers, dots, and underscores'
+      ),
+    email: z.string().trim().email('Please provide a valid email'),
+    password: z
+      .string()
+      .min(6, 'Password must be at least 6 characters')
+      .max(128, 'Password cannot exceed 128 characters'),
+    fullName: z.string().trim().min(1, 'Full name is required').max(60),
+    bio: z.string().trim().max(200).optional(),
   }),
 });
 
 export const loginSchema = z.object({
   body: z.object({
-    usernameOrEmail: z.string().min(1, 'Username or email is required'),
+    usernameOrEmail: z.string().trim().min(1, 'Username or email is required'),
     password: z.string().min(1, 'Password is required'),
   }),
 });
 
 export const updateProfileSchema = z.object({
   body: z.object({
-    fullName: z.string().min(1).max(60).optional(),
-    bio: z.string().max(200).optional(),
+    fullName: z.string().trim().min(1, 'Full name cannot be empty').max(60).optional(),
+    username: z
+      .string()
+      .trim()
+      .min(3, 'Username must be at least 3 characters')
+      .max(30, 'Username cannot exceed 30 characters')
+      .regex(
+        /^[a-zA-Z0-9._]+$/,
+        'Username can only contain letters, numbers, dots, and underscores'
+      )
+      .optional(),
+    bio: z.string().trim().max(200).optional(),
     isPrivate: z.boolean().optional(),
-    avatar: z.string().url().or(z.string().startsWith('/uploads/')).optional(),
+    avatar: z
+      .string()
+      .trim()
+      .refine((val) => val === '' || isSafeMediaUrl(val), 'Invalid avatar URL')
+      .optional(),
   }),
 });
 
-export async function register(req: AuthRequest, res: Response): Promise<void> {
+function getAuthCookieOptions(): CookieOptions {
+  return {
+    httpOnly: true,
+    secure: ENV.IS_PRODUCTION,
+    sameSite: ENV.IS_PRODUCTION ? 'none' : 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  };
+}
+
+export async function register(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { username, email, password, fullName, bio } = req.body;
+    const normalizedUsername = username.toLowerCase();
+    const normalizedEmail = email.toLowerCase();
 
     const existingUser = await User.findOne({
-      $or: [{ username: username.toLowerCase() }, { email: email.toLowerCase() }],
+      $or: [{ username: normalizedUsername }, { email: normalizedEmail }],
     });
 
     if (existingUser) {
-      const field = existingUser.username === username.toLowerCase() ? 'Username' : 'Email';
-      res.status(400).json({
+      const field = existingUser.username === normalizedUsername ? 'Username' : 'Email';
+      res.status(409).json({
         success: false,
         message: `${field} is already in use.`,
       });
@@ -55,8 +94,8 @@ export async function register(req: AuthRequest, res: Response): Promise<void> {
     }
 
     const user = await User.create({
-      username: username.toLowerCase(),
-      email: email.toLowerCase(),
+      username: normalizedUsername,
+      email: normalizedEmail,
       password,
       fullName,
       bio: bio || '',
@@ -69,6 +108,8 @@ export async function register(req: AuthRequest, res: Response): Promise<void> {
       username: user.username,
     });
 
+    res.cookie('token', token, getAuthCookieOptions());
+
     res.status(201).json({
       success: true,
       message: 'Account created successfully',
@@ -77,15 +118,16 @@ export async function register(req: AuthRequest, res: Response): Promise<void> {
         user,
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Registration failed',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function login(req: AuthRequest, res: Response): Promise<void> {
+export async function login(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const { usernameOrEmail, password } = req.body;
     const query = usernameOrEmail.toLowerCase();
@@ -94,24 +136,15 @@ export async function login(req: AuthRequest, res: Response): Promise<void> {
       $or: [{ username: query }, { email: query }],
     }).select('+password');
 
-    if (!user) {
+    if (!user || !(await user.comparePassword(password))) {
+      // Uniform message prevents username/email enumeration
       res.status(401).json({
         success: false,
-        message: 'Invalid credentials. User not found.',
+        message: 'Invalid username/email or password.',
       });
       return;
     }
 
-    const isMatch = await user.comparePassword(password);
-    if (!isMatch) {
-      res.status(401).json({
-        success: false,
-        message: 'Invalid credentials. Password incorrect.',
-      });
-      return;
-    }
-
-    // Set online
     user.isOnline = true;
     user.lastSeen = new Date();
     await user.save();
@@ -121,6 +154,8 @@ export async function login(req: AuthRequest, res: Response): Promise<void> {
       username: user.username,
     });
 
+    res.cookie('token', token, getAuthCookieOptions());
+
     res.status(200).json({
       success: true,
       message: 'Logged in successfully',
@@ -129,26 +164,46 @@ export async function login(req: AuthRequest, res: Response): Promise<void> {
         user: user.toJSON(),
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Login failed',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function getMe(req: AuthRequest, res: Response): Promise<void> {
+export async function logout(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (req.user) {
+      await User.findByIdAndUpdate(req.user._id, {
+        $set: { isOnline: false, lastSeen: new Date() },
+      });
+    }
+
+    const { maxAge: _maxAge, ...clearOpts } = getAuthCookieOptions();
+    res.clearCookie('token', clearOpts);
+
+    res.status(200).json({
+      success: true,
+      message: 'Logged out successfully',
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getMe(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const user = req.user!;
-    const unreadNotificationsCount = await Notification.countDocuments({
-      recipient: user._id,
-      read: false,
-    });
-
-    const activeStoriesCount = await Story.countDocuments({
-      user: user._id,
-      expiresAt: { $gt: new Date() },
-    });
+    const [unreadNotificationsCount, activeStoriesCount] = await Promise.all([
+      Notification.countDocuments({ recipient: user._id, read: false }),
+      Story.countDocuments({ user: user._id, expiresAt: { $gt: new Date() } }),
+    ]);
 
     res.status(200).json({
       success: true,
@@ -162,18 +217,37 @@ export async function getMe(req: AuthRequest, res: Response): Promise<void> {
         },
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Failed to fetch current user',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function updateProfile(req: AuthRequest, res: Response): Promise<void> {
+export async function updateProfile(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     const user = req.user!;
-    const { fullName, bio, isPrivate, avatar } = req.body;
+    const { fullName, username, bio, isPrivate, avatar } = req.body;
+
+    if (username !== undefined) {
+      const normalized = username.toLowerCase();
+      if (normalized !== user.username) {
+        const taken = await User.exists({
+          username: normalized,
+          _id: { $ne: user._id },
+        });
+        if (taken) {
+          res.status(409).json({
+            success: false,
+            message: 'Username is already taken.',
+          });
+          return;
+        }
+        user.username = normalized;
+      }
+    }
 
     if (fullName !== undefined) user.fullName = fullName;
     if (bio !== undefined) user.bio = bio;
@@ -189,20 +263,30 @@ export async function updateProfile(req: AuthRequest, res: Response): Promise<vo
         user: user.toJSON(),
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Failed to update profile',
-    });
+  } catch (error) {
+    next(error);
   }
 }
 
-export async function uploadAvatar(req: AuthRequest, res: Response): Promise<void> {
+export async function uploadAvatar(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
   try {
     if (!req.file) {
       res.status(400).json({
         success: false,
         message: 'No avatar image file provided',
+      });
+      return;
+    }
+
+    if (!req.file.mimetype.startsWith('image/')) {
+      cleanupTempFile(req.file);
+      res.status(400).json({
+        success: false,
+        message: 'Avatar must be an image file (JPG, PNG, WEBP, or GIF).',
       });
       return;
     }
@@ -220,11 +304,8 @@ export async function uploadAvatar(req: AuthRequest, res: Response): Promise<voi
         user: user.toJSON(),
       },
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || 'Failed to upload avatar',
-    });
+  } catch (error) {
+    cleanupTempFile(req.file);
+    next(error);
   }
 }
-

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { KeyRoundIcon, LoaderCircleIcon } from 'lucide-react';
 import { Button } from '../Button';
@@ -25,7 +25,7 @@ export function JoinRoomCard({ createdCode, onOpenRoomChat }: JoinRoomCardProps)
     roomService
       .getRecentRooms()
       .then((data) => setRecentRooms(data))
-      .catch(() => {});
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -34,7 +34,7 @@ export function JoinRoomCard({ createdCode, onOpenRoomChat }: JoinRoomCardProps)
     }
   }, [createdCode]);
 
-  const join = async (e?: React.FormEvent, codeToJoin = raw) => {
+  const join = async (e?: FormEvent, codeToJoin = raw) => {
     e?.preventDefault();
     const clean = normalizeRoomCode(codeToJoin);
     if (clean.length < 5) return;

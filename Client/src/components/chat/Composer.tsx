@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUpIcon, MicIcon, PlusIcon } from 'lucide-react';
 import { attachmentOptions } from '../../data/attachments';
@@ -7,14 +7,16 @@ import { EmojiPickerButton } from './EmojiPickerButton';
 type ComposerProps = {
   onSend: (text: string, file?: File) => void;
   onTyping?: () => void;
+  onNotice?: (message: string) => void;
   recipient: string;
 };
 
-export function Composer({ onSend, onTyping, recipient }: ComposerProps) {
+export function Composer({ onSend, onTyping, onNotice, recipient }: ComposerProps) {
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const canSend = value.trim().length > 0;
 
@@ -99,7 +101,15 @@ export function Composer({ onSend, onTyping, recipient }: ComposerProps) {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*,video/*"
+        accept="image/*,video/mp4,video/webm"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
         className="hidden"
         onChange={handleFileChange}
       />
@@ -140,8 +150,12 @@ export function Composer({ onSend, onTyping, recipient }: ComposerProps) {
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      if (option.id === 'photo') {
+                      if (option.id === 'photos') {
                         fileInputRef.current?.click();
+                      } else if (option.id === 'camera') {
+                        cameraInputRef.current?.click();
+                      } else {
+                        onNotice?.(`${option.label} sharing is coming soon.`);
                       }
                     }}
                     className="flex w-full items-center gap-3 rounded-[16px] px-3 py-2.5 text-left text-[14px] text-label transition-colors duration-150 hover:bg-white/[0.06] focus-visible:bg-white/[0.06] focus-visible:outline-none"
@@ -189,6 +203,7 @@ export function Composer({ onSend, onTyping, recipient }: ComposerProps) {
               key="mic"
               type="button"
               aria-label="Record voice message"
+              onClick={() => onNotice?.('Voice messages are coming soon.')}
               initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.85 }}

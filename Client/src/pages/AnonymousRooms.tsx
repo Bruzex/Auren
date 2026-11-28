@@ -1,21 +1,25 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { VenetianMaskIcon } from 'lucide-react';
 import { CreateRoomCard } from '../components/rooms/CreateRoomCard';
 import { JoinRoomCard } from '../components/rooms/JoinRoomCard';
 import { AnonymousRoomChat } from '../components/rooms/AnonymousRoomChat';
 import { roomPrinciples } from '../data/rooms';
-import { roomService, RoomDetails } from '../services/rooms';
+import { roomService, type RoomDetails } from '../services/rooms';
+import { getApiErrorMessage } from '../services/api';
 
 export function AnonymousRooms() {
   const [createdCode, setCreatedCode] = useState<string | null>(null);
   const [activeChatRoom, setActiveChatRoom] = useState<RoomDetails | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleEnterCreatedRoom = async (code: string) => {
     try {
+      setNotice(null);
       const room = await roomService.joinRoom(code);
       setActiveChatRoom(room);
     } catch (err) {
-      console.warn('Failed to enter room:', err);
+      setNotice(getApiErrorMessage(err, 'Failed to enter anonymous room.'));
+      window.setTimeout(() => setNotice(null), 4000);
     }
   };
 
@@ -33,11 +37,17 @@ export function AnonymousRooms() {
           </p>
         </header>
 
+        {notice && (
+          <div className="mt-6 rounded-2xl border border-danger/30 bg-danger/10 px-4 py-3 text-[14px] text-danger">
+            {notice}
+          </div>
+        )}
+
         <div className="mt-10 grid gap-4 md:mt-12 md:grid-cols-2 md:gap-5">
           <CreateRoomCard
             code={createdCode}
             onCreate={setCreatedCode}
-            onEnter={handleEnterCreatedRoom}
+            onEnter={(code) => void handleEnterCreatedRoom(code)}
           />
           <JoinRoomCard
             createdCode={createdCode}
@@ -58,7 +68,12 @@ export function AnonymousRooms() {
       {activeChatRoom && (
         <AnonymousRoomChat
           room={activeChatRoom}
-          onClose={() => setActiveChatRoom(null)}
+          onClose={() => {
+            if (createdCode && activeChatRoom.code === createdCode) {
+              setCreatedCode(null);
+            }
+            setActiveChatRoom(null);
+          }}
         />
       )}
     </div>

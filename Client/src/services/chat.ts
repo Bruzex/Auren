@@ -1,10 +1,40 @@
 import { api, getMediaUrl } from './api';
-import { formatBackendUser } from './auth';
+import { formatBackendUser, type BackendUserPayload } from './auth';
 import type { Conversation, Message } from '../types/social';
 
-function formatMessageTime(dateString: string): string {
+interface BackendConversationPayload {
+  id: string;
+  userId: string;
+  user?: BackendUserPayload;
+  lastMessage?: string;
+  time?: string;
+  unread?: number;
+  lastFromMe?: boolean;
+  muted?: boolean;
+}
+
+interface BackendMessagePayload {
+  id: string;
+  from?: 'me' | 'them';
+  text: string;
+  type?: 'text' | 'image' | 'voice';
+  mediaUrl?: string;
+  time?: string;
+  status?: 'delivered' | 'read';
+}
+
+export interface ChatPagination {
+  page: number;
+  limit: number;
+  total: number;
+  pages: number;
+}
+
+export function formatMessageTime(dateString?: string): string {
+  if (!dateString) return 'now';
   try {
     const d = new Date(dateString);
+    if (Number.isNaN(d.getTime())) return 'now';
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   } catch {
     return 'now';
@@ -13,7 +43,7 @@ function formatMessageTime(dateString: string): string {
 
 export const chatService = {
   async getConversations(): Promise<Conversation[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>('/chats');
+    const res = await api.get<{ success: boolean; data: BackendConversationPayload[] }>('/chats');
     return res.data.data.map((c) => ({
       id: c.id,
       userId: c.userId,
@@ -27,7 +57,9 @@ export const chatService = {
   },
 
   async getOrCreateConversation(userId: string): Promise<Conversation> {
-    const res = await api.get<{ success: boolean; data: any }>(`/chats/user/${userId}`);
+    const res = await api.get<{ success: boolean; data: BackendConversationPayload }>(
+      `/chats/user/${userId}`
+    );
     const c = res.data.data;
     return {
       id: c.id,
@@ -43,18 +75,20 @@ export const chatService = {
     conversationId: string,
     page = 1,
     limit = 50
-  ): Promise<{ messages: Message[]; pagination: any }> {
+  ): Promise<{ messages: Message[]; pagination: ChatPagination }> {
     const res = await api.get<{
       success: boolean;
-      data: { messages: any[]; pagination: any };
+      data: { messages: BackendMessagePayload[]; pagination: ChatPagination };
     }>(`/chats/${conversationId}/messages`, {
       params: { page, limit },
     });
 
     const messages: Message[] = res.data.data.messages.map((m) => ({
       id: m.id,
-      from: m.from,
+      from: m.from || 'them',
       text: m.text,
+      type: m.type || 'text',
+      mediaUrl: getMediaUrl(m.mediaUrl),
       time: formatMessageTime(m.time),
       status: m.status,
     }));
@@ -73,13 +107,13 @@ export const chatService = {
       if (payload.text) formData.append('text', payload.text);
       if (payload.type) formData.append('type', payload.type);
 
-      res = await api.post<{ success: boolean; data: any }>(
+      res = await api.post<{ success: boolean; data: BackendMessagePayload }>(
         `/chats/${conversationId}/messages`,
         formData,
         { headers: { 'Content-Type': 'multipart/form-data' } }
       );
     } else {
-      res = await api.post<{ success: boolean; data: any }>(
+      res = await api.post<{ success: boolean; data: BackendMessagePayload }>(
         `/chats/${conversationId}/messages`,
         { text: payload.text, type: payload.type || 'text' }
       );
@@ -90,6 +124,8 @@ export const chatService = {
       id: m.id,
       from: 'me',
       text: m.text,
+      type: m.type || 'text',
+      mediaUrl: getMediaUrl(m.mediaUrl),
       time: formatMessageTime(m.time),
       status: m.status || 'delivered',
     };
@@ -99,4 +135,3 @@ export const chatService = {
     await api.put(`/chats/${conversationId}/seen`);
   },
 };
-

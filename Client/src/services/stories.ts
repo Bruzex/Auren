@@ -1,6 +1,43 @@
 import { api, getMediaUrl } from './api';
-import { formatBackendUser } from './auth';
-import type { Story, ArchivedStory, UserStoryGroup } from '../types/social';
+import { formatBackendUser, type BackendUserPayload } from './auth';
+import type { ArchivedStory, UserStoryGroup } from '../types/social';
+
+interface BackendStoryItem {
+  id: string;
+  image: string;
+  caption?: string;
+  mode?: 'camera' | 'text';
+  textStyle?: 'classic' | 'editorial' | 'mono';
+  textColor?: string;
+  backgroundGradient?: string;
+  audience?: 'story' | 'close-friends';
+  time: string;
+  viewed?: boolean;
+  viewsCount?: number;
+  likesCount?: number;
+  isLiked?: boolean;
+}
+
+interface BackendStoryGroup {
+  userId: string;
+  user?: BackendUserPayload;
+  stories?: BackendStoryItem[];
+  allViewed?: boolean;
+  latestTime: string;
+}
+
+interface BackendProfileStory {
+  id: string;
+  image: string;
+  caption?: string;
+  mode?: 'camera' | 'text';
+  textStyle?: 'classic' | 'editorial' | 'mono';
+  textColor?: string;
+  backgroundGradient?: string;
+  views?: number;
+  label?: string;
+  active?: boolean;
+}
 
 function formatPostedAgo(dateString: string): string {
   try {
@@ -26,21 +63,30 @@ export interface StoryLikersResponse {
 
 export const storyService = {
   async getStoriesFeed(): Promise<UserStoryGroup[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>('/stories/feed');
+    const res = await api.get<{ success: boolean; data: BackendStoryGroup[] }>('/stories/feed');
     const feed = res.data.data;
 
     return feed.map((group) => {
       const formattedUser = group.user ? formatBackendUser(group.user) : undefined;
       return {
         userId: group.userId,
-        user: formattedUser,
+        user: formattedUser || {
+          id: group.userId,
+          name: 'User',
+          username: 'user',
+        },
         allViewed: Boolean(group.allViewed),
         latestTime: group.latestTime,
-        stories: (group.stories || []).map((s: any) => ({
+        stories: (group.stories || []).map((s) => ({
           id: s.id,
           userId: group.userId,
           image: getMediaUrl(s.image),
           caption: s.caption,
+          mode: s.mode || 'camera',
+          textStyle: s.textStyle,
+          textColor: s.textColor,
+          backgroundGradient: s.backgroundGradient,
+          audience: s.audience,
           postedAgo: formatPostedAgo(s.time),
           viewed: Boolean(s.viewed),
           viewsCount: s.viewsCount || 0,
@@ -60,21 +106,30 @@ export const storyService = {
   },
 
   async getStoryLikes(storyId: string): Promise<StoryLikersResponse[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/stories/${storyId}/likes`);
+    const res = await api.get<{ success: boolean; data: BackendUserPayload[] }>(
+      `/stories/${storyId}/likes`
+    );
     return res.data.data.map((u) => ({
-      id: u.id,
-      name: u.name,
-      username: u.username,
+      id: u.id || u._id || '',
+      name: u.name || u.fullName || 'User',
+      username: u.username || 'user',
       avatar: getMediaUrl(u.avatar),
-      online: Boolean(u.online),
+      online: Boolean(u.online ?? u.isOnline),
     }));
   },
 
   async getUserStories(userId: string): Promise<ArchivedStory[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/stories/user/${userId}`);
+    const res = await api.get<{ success: boolean; data: BackendProfileStory[] }>(
+      `/stories/user/${userId}`
+    );
     return res.data.data.map((s) => ({
       id: s.id,
       image: getMediaUrl(s.image),
+      caption: s.caption,
+      mode: s.mode || 'camera',
+      textStyle: s.textStyle,
+      textColor: s.textColor,
+      backgroundGradient: s.backgroundGradient,
       views: s.views || 0,
       label: s.label || (s.active ? 'Active' : 'Expired'),
       active: Boolean(s.active),
@@ -90,7 +145,7 @@ export const storyService = {
     textColor?: string;
     backgroundGradient?: string;
     audience?: 'story' | 'close-friends';
-  }): Promise<any> {
+  }): Promise<unknown> {
     if (payload.file) {
       const formData = new FormData();
       formData.append('media', payload.file);
@@ -114,11 +169,12 @@ export const storyService = {
   async viewStory(storyId: string): Promise<void> {
     try {
       await api.post(`/stories/${storyId}/view`);
-    } catch {}
+    } catch {
+      // Non-blocking telemetry update
+    }
   },
 
   async deleteStory(storyId: string): Promise<void> {
     await api.delete(`/stories/${storyId}`);
   },
 };
-

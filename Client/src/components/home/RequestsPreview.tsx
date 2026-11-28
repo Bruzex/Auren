@@ -1,25 +1,41 @@
-import React, { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRightIcon } from 'lucide-react';
 import { Avatar } from '../Avatar';
 import { userService } from '../../services/users';
+import { subscribeSocket } from '../../services/socket';
 import type { FollowRequest, User } from '../../types/social';
 
 export function RequestsPreview() {
   const [requests, setRequests] = useState<FollowRequest[]>([]);
 
-  useEffect(() => {
-    let mounted = true;
+  const loadRequests = useCallback(() => {
     userService
       .getPendingRequests()
-      .then((data) => {
-        if (mounted) setRequests(data);
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
+      .then((data) => setRequests(data))
+      .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    loadRequests();
+
+    let activeSocket: Parameters<Parameters<typeof subscribeSocket>[0]>[0] = null;
+    const unsubscribe = subscribeSocket((s) => {
+      if (activeSocket && activeSocket !== s) {
+        activeSocket.off('new_notification', loadRequests);
+      }
+      activeSocket = s;
+      if (s) {
+        s.off('new_notification', loadRequests);
+        s.on('new_notification', loadRequests);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      activeSocket?.off('new_notification', loadRequests);
+    };
+  }, [loadRequests]);
 
   if (requests.length === 0) return null;
 

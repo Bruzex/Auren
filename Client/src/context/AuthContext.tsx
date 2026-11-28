@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { authService, MeResponse } from '../services/auth';
-import { connectSocket, disconnectSocket, getSocket } from '../services/socket';
+import { authService, type AuthStats } from '../services/auth';
+import { UNAUTHORIZED_EVENT } from '../services/api';
+import { connectSocket, disconnectSocket, subscribeSocket } from '../services/socket';
 import { cacheUser } from '../utils/users';
 import type { User } from '../types/social';
 
 interface AuthContextType {
   user: User | null;
-  stats: MeResponse['data']['stats'] | null;
+  stats: AuthStats | null;
   token: string | null;
   isLoading: boolean;
   login: (usernameOrEmail: string, password: string) => Promise<void>;
@@ -19,7 +20,13 @@ interface AuthContextType {
   }) => Promise<void>;
   logout: () => void;
   refreshUser: () => Promise<void>;
-  updateProfile: (data: { fullName?: string; bio?: string; isPrivate?: boolean }) => Promise<void>;
+  markNotificationsReadLocally: () => void;
+  updateProfile: (data: {
+    fullName?: string;
+    username?: string;
+    bio?: string;
+    isPrivate?: boolean;
+  }) => Promise<User>;
   uploadAvatar: (file: File) => Promise<string>;
 }
 
@@ -27,9 +34,17 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(() => authService.getSavedUser());
-  const [stats, setStats] = useState<MeResponse['data']['stats'] | null>(null);
+  const [stats, setStats] = useState<AuthStats | null>(null);
   const [token, setToken] = useState<string | null>(() => authService.getToken());
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const clearSessionState = useCallback(() => {
+    authService.logout();
+    disconnectSocket();
+    setUser(null);
+    setStats(null);
+    setToken(null);
+  }, []);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -38,17 +53,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStats(data.stats);
       cacheUser(data.user);
     } catch (err) {
-      console.warn('Failed to refresh user profile:', err);
+      if (import.meta.env.DEV) {
+        console.warn('Failed to refresh user profile:', err);
+      }
     }
   }, []);
+
+  const markNotificationsReadLocally = useCallback(() => {
+    setStats((prev) => (prev ? { ...prev, unreadNotificationsCount: 0 } : prev));
+  }, []);
+
+  // Listen for global 401 unauthorized events from Axios interceptor
+  useEffect(() => {
+    const onUnauthorized = () => {
+      clearSessionState();
+    };
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => {
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    };
+  }, [clearSessionState]);
 
   // Initialize auth state on mount
   useEffect(() => {
     let mounted = true;
+
     async function initAuth() {
       const storedToken = authService.getToken();
       if (!storedToken) {
-        if (mounted) setIsLoading(false);
+        if (mounted) {
+          setUser(null);
+          setIsLoading(false);
+        }
         return;
       }
 
@@ -60,11 +96,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cacheUser(data.user);
           connectSocket(storedToken);
         }
-      } catch (err) {
-        console.warn('Session expired or invalid token:', err);
+      } catch {
         authService.logout();
+        disconnectSocket();
         if (mounted) {
           setUser(null);
+          setStats(null);
           setToken(null);
         }
       } finally {
@@ -79,11 +116,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Socket notification listener
+  // Socket notification listener using subscriber so it attaches reliably on connect/reconnect
   useEffect(() => {
     if (!token) return;
-    const s = getSocket() || connectSocket(token);
+    connectSocket(token);
 
+    let activeSocket: ReturnType<typeof connectSocket> | null = null;
     const onNotification = () => {
       setStats((prev) =>
         prev
@@ -92,9 +130,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
     };
 
-    s.on('new_notification', onNotification);
+    const unsubscribe = subscribeSocket((s) => {
+      if (activeSocket && activeSocket !== s) {
+        activeSocket.off('new_notification', onNotification);
+      }
+      activeSocket = s;
+      if (s) {
+        s.off('new_notification', onNotification);
+        s.on('new_notification', onNotification);
+      }
+    });
+
     return () => {
-      s.off('new_notification', onNotification);
+      unsubscribe();
+      if (activeSocket) {
+        activeSocket.off('new_notification', onNotification);
+      }
     };
   }, [token]);
 
@@ -123,23 +174,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
-    authService.logout();
-    disconnectSocket();
-    setUser(null);
-    setStats(null);
-    setToken(null);
-    window.location.href = '/auth';
+    void authService.logoutRemote();
+    clearSessionState();
   };
 
-  const updateProfile = async (data: { fullName?: string; bio?: string; isPrivate?: boolean }) => {
+  const updateProfile = async (data: {
+    fullName?: string;
+    username?: string;
+    bio?: string;
+    isPrivate?: boolean;
+  }) => {
     const updated = await authService.updateProfile(data);
     setUser(updated);
     cacheUser(updated);
+    return updated;
   };
 
   const uploadAvatar = async (file: File) => {
     const avatarUrl = await authService.uploadAvatar(file);
-    setUser((prev) => (prev ? { ...prev, avatar: avatarUrl } : prev));
+    setUser((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, avatar: avatarUrl };
+      cacheUser(next);
+      return next;
+    });
     return avatarUrl;
   };
 
@@ -154,6 +212,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         register,
         logout,
         refreshUser,
+        markNotificationsReadLocally,
         updateProfile,
         uploadAvatar,
       }}
@@ -163,6 +222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (!context) {
@@ -170,4 +230,3 @@ export function useAuth() {
   }
   return context;
 }
-

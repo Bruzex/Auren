@@ -1,10 +1,23 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyToken, TokenPayload } from '../utils/jwt.js';
 import { User, IUser } from '../models/User.js';
+import { isValidObjectId } from '../utils/security.js';
 
 export interface AuthRequest extends Request {
   user?: IUser;
   tokenPayload?: TokenPayload;
+}
+
+function extractToken(req: Request): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    return bearer || undefined;
+  }
+  if (typeof req.cookies?.token === 'string' && req.cookies.token.trim()) {
+    return req.cookies.token.trim();
+  }
+  return undefined;
 }
 
 export async function authenticate(
@@ -13,14 +26,7 @@ export async function authenticate(
   next: NextFunction
 ): Promise<void> {
   try {
-    let token: string | undefined;
-
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.split(' ')[1];
-    } else if (req.cookies?.token) {
-      token = req.cookies.token;
-    }
+    const token = extractToken(req);
 
     if (!token) {
       res.status(401).json({
@@ -31,8 +37,15 @@ export async function authenticate(
     }
 
     const payload = verifyToken(token);
-    const user = await User.findById(payload.userId);
+    if (!isValidObjectId(payload.userId)) {
+      res.status(401).json({
+        success: false,
+        message: 'Invalid authentication token.',
+      });
+      return;
+    }
 
+    const user = await User.findById(payload.userId);
     if (!user) {
       res.status(401).json({
         success: false,
@@ -44,41 +57,34 @@ export async function authenticate(
     req.user = user;
     req.tokenPayload = payload;
     next();
-  } catch (err: any) {
+  } catch {
     res.status(401).json({
       success: false,
       message: 'Invalid or expired token.',
-      error: err.message,
     });
   }
 }
 
 export async function optionalAuthenticate(
   req: AuthRequest,
-  res: Response,
+  _res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
-    let token: string | undefined;
-
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      token = authHeader.split(' ')[1];
-    } else if (req.cookies?.token) {
-      token = req.cookies.token;
-    }
+    const token = extractToken(req);
 
     if (token) {
       const payload = verifyToken(token);
-      const user = await User.findById(payload.userId);
-      if (user) {
-        req.user = user;
-        req.tokenPayload = payload;
+      if (isValidObjectId(payload.userId)) {
+        const user = await User.findById(payload.userId);
+        if (user) {
+          req.user = user;
+          req.tokenPayload = payload;
+        }
       }
     }
   } catch {
-    // Ignore error for optional authentication
+    // Ignore invalid/expired tokens for optional authentication
   }
   next();
 }
-

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { MessageCircleIcon, SearchIcon, Loader2Icon } from 'lucide-react';
 import { ConversationRow } from '../components/chat/ConversationRow';
@@ -6,7 +6,8 @@ import { ChatThread } from '../components/chat/ChatThread';
 import { EmptyState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { chatService } from '../services/chat';
-import { getSocket } from '../services/socket';
+import { getApiErrorMessage } from '../services/api';
+import { subscribeSocket } from '../services/socket';
 import { getUser } from '../utils/users';
 import type { Conversation } from '../types/social';
 
@@ -21,36 +22,61 @@ export function Chats() {
   const { conversationId } = useParams();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
 
   const loadConversations = useCallback(async () => {
     try {
+      setError(null);
       const data = await chatService.getConversations();
       setConversations(data);
     } catch (err) {
-      console.warn('Failed to load conversations:', err);
+      setError(getApiErrorMessage(err, 'Failed to load conversations.'));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadConversations();
+    void loadConversations();
 
-    const socket = getSocket();
-    if (!socket) return;
+    let activeSocket: Parameters<Parameters<typeof subscribeSocket>[0]>[0] = null;
 
-    const handleUpdate = () => {
-      loadConversations();
+    const handleUserStatus = (data: { userId: string; isOnline: boolean }) => {
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.userId === data.userId && c.user
+            ? { ...c, user: { ...c.user, online: data.isOnline } }
+            : c
+        )
+      );
     };
 
-    socket.on('conversation_updated', handleUpdate);
-    socket.on('new_message', handleUpdate);
+    const unsubscribe = subscribeSocket((socket) => {
+      if (activeSocket && activeSocket !== socket) {
+        activeSocket.off('conversation_updated', loadConversations);
+        activeSocket.off('new_message', loadConversations);
+        activeSocket.off('messages_seen', loadConversations);
+        activeSocket.off('user_status', handleUserStatus);
+      }
+      activeSocket = socket;
+      if (socket) {
+        socket.on('conversation_updated', loadConversations);
+        socket.on('new_message', loadConversations);
+        socket.on('messages_seen', loadConversations);
+        socket.on('user_status', handleUserStatus);
+      }
+    });
 
     return () => {
-      socket.off('conversation_updated', handleUpdate);
-      socket.off('new_message', handleUpdate);
+      unsubscribe();
+      if (activeSocket) {
+        activeSocket.off('conversation_updated', loadConversations);
+        activeSocket.off('new_message', loadConversations);
+        activeSocket.off('messages_seen', loadConversations);
+        activeSocket.off('user_status', handleUserStatus);
+      }
     };
   }, [loadConversations]);
 
@@ -66,8 +92,7 @@ export function Chats() {
       if (!q) return true;
       const user = c.user || getUser(c.userId);
       return (
-        user.name.toLowerCase().includes(q) ||
-        user.username.toLowerCase().includes(q)
+        user.name.toLowerCase().includes(q) || user.username.toLowerCase().includes(q)
       );
     });
   }, [conversations, query, filter]);
@@ -113,13 +138,13 @@ export function Chats() {
             <div className="flex h-32 items-center justify-center">
               <Loader2Icon className="h-6 w-6 animate-spin text-accent-soft" />
             </div>
+          ) : error ? (
+            <div className="p-6 text-center">
+              <p className="text-[13px] text-danger">{error}</p>
+            </div>
           ) : visible.length > 0 ? (
             visible.map((c) => (
-              <ConversationRow
-                key={c.id}
-                conversation={c}
-                active={c.id === conversationId}
-              />
+              <ConversationRow key={c.id} conversation={c} active={c.id === conversationId} />
             ))
           ) : (
             <EmptyState
@@ -128,11 +153,15 @@ export function Chats() {
               title={
                 filter === 'unread' && !query
                   ? 'No unread messages'
+                  : conversations.length === 0
+                  ? 'No conversations yet'
                   : 'No matches'
               }
               body={
                 filter === 'unread' && !query
                   ? 'You’ve read everything. Enjoy the quiet.'
+                  : conversations.length === 0
+                  ? 'Search for someone you follow to start messaging.'
                   : 'Try a different name or username.'
               }
             />

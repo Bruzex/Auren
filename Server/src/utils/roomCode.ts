@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+
 export const roomAliases = [
   'Moth',
   'Lumen',
@@ -17,14 +19,13 @@ export function generateRoomCode(length = 6): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Avoid easily confused chars (I, O, 1, 0)
   let result = '';
   for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+    result += chars.charAt(crypto.randomInt(0, chars.length));
   }
   return result;
 }
 
 export function getRandomAlias(): string {
-  const alias = roomAliases[Math.floor(Math.random() * roomAliases.length)];
-  const num = Math.floor(10 + Math.random() * 90);
+  const alias = roomAliases[crypto.randomInt(0, roomAliases.length)];
+  const num = crypto.randomInt(10, 100);
   return `${alias} ${num}`;
 }
-

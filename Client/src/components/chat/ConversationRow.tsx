@@ -1,4 +1,3 @@
-import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { BellOffIcon } from 'lucide-react';
 import { Avatar } from '../Avatar';

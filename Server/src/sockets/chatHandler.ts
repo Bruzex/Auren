@@ -3,52 +3,96 @@ import { AuthenticatedSocket } from './socketAuth.js';
 import { Conversation } from '../models/Conversation.js';
 import { Message } from '../models/Message.js';
 import { logger } from '../utils/logger.js';
+import { isSafeMediaUrl, isValidObjectId } from '../utils/security.js';
 
 export function registerChatHandlers(io: Server, socket: AuthenticatedSocket): void {
-  // Join a direct chat room
-  socket.on('join_chat', (conversationId: string) => {
-    if (!conversationId) return;
-    socket.join(`chat:${conversationId}`);
-    logger.debug(`Socket ${socket.id} joined chat:${conversationId}`);
+  // Join a direct chat room ONLY if authenticated and a verified participant
+  socket.on('join_chat', async (conversationId: string) => {
+    try {
+      if (!socket.user || !isValidObjectId(conversationId)) return;
+
+      const isParticipant = await Conversation.exists({
+        _id: conversationId,
+        participants: socket.user._id,
+      });
+
+      if (!isParticipant) {
+        socket.emit('chat_error', { message: 'Access denied to conversation.' });
+        return;
+      }
+
+      await socket.join(`chat:${conversationId}`);
+      logger.debug(`Socket ${socket.id} joined chat:${conversationId}`);
+    } catch (err) {
+      logger.error('Error in join_chat handler:', err);
+    }
   });
 
   // Leave a direct chat room
   socket.on('leave_chat', (conversationId: string) => {
     if (!conversationId) return;
-    socket.leave(`chat:${conversationId}`);
-    logger.debug(`Socket ${socket.id} left chat:${conversationId}`);
+    void socket.leave(`chat:${conversationId}`);
   });
 
   // Real-time message sending over Socket.io
   socket.on(
     'send_message',
-    async (payload: { conversationId: string; content: string; type?: 'text' | 'image' | 'voice'; mediaUrl?: string }) => {
+    async (payload: {
+      conversationId: string;
+      content: string;
+      type?: 'text' | 'image' | 'voice';
+      mediaUrl?: string;
+    }) => {
       try {
         if (!socket.user) {
           socket.emit('error', { message: 'Authentication required to send messages.' });
           return;
         }
 
-        const { conversationId, content, type = 'text', mediaUrl } = payload;
-        const currentUserId = socket.user._id;
+        const { conversationId, content, type = 'text', mediaUrl } = payload || {};
+        if (!isValidObjectId(conversationId)) {
+          socket.emit('error', { message: 'Invalid conversation identifier.' });
+          return;
+        }
 
+        const trimmed = typeof content === 'string' ? content.trim() : '';
+        if (!trimmed && !mediaUrl) {
+          socket.emit('error', { message: 'Message cannot be empty.' });
+          return;
+        }
+        if (trimmed.length > 4000) {
+          socket.emit('error', { message: 'Message exceeds maximum length of 4000 characters.' });
+          return;
+        }
+        if (mediaUrl && !isSafeMediaUrl(mediaUrl)) {
+          socket.emit('error', { message: 'Invalid attachment URL.' });
+          return;
+        }
+
+        const currentUserId = socket.user._id;
         const conversation = await Conversation.findById(conversationId);
-        if (!conversation || !conversation.participants.some((p) => p.toString() === currentUserId.toString())) {
+        if (
+          !conversation ||
+          !conversation.participants.some((p) => p.toString() === currentUserId.toString())
+        ) {
           socket.emit('error', { message: 'Conversation not found or access denied.' });
           return;
         }
 
+        const safeType = ['text', 'image', 'voice'].includes(type) ? type : 'text';
+        const finalContent =
+          trimmed || (safeType === 'image' ? 'Sent a photo' : 'Sent an attachment');
+
         const message = await Message.create({
           sender: currentUserId,
           conversation: conversation._id,
-          content: content || (type === 'image' ? 'Sent a photo' : 'Sent an attachment'),
-          type,
+          content: finalContent,
+          type: safeType,
           mediaUrl,
           seen: false,
           seenBy: [currentUserId],
         });
 
-        // Update conversation summary
         conversation.lastMessage = {
           text: message.content,
           sender: currentUserId,
@@ -83,10 +127,8 @@ export function registerChatHandlers(io: Server, socket: AuthenticatedSocket): v
           },
         };
 
-        // Broadcast to everyone in the chat room
         io.to(`chat:${conversationId}`).emit('new_message', messageData);
 
-        // Notify participants in their personal rooms
         conversation.participants.forEach((p) => {
           if (p.toString() !== currentUserId.toString()) {
             io.to(`user:${p.toString()}`).emit('conversation_updated', {
@@ -100,16 +142,16 @@ export function registerChatHandlers(io: Server, socket: AuthenticatedSocket): v
             });
           }
         });
-      } catch (err: any) {
+      } catch (err) {
         logger.error('Error in send_message socket handler:', err);
         socket.emit('error', { message: 'Failed to deliver message' });
       }
     }
   );
 
-  // Typing indicators
+  // Typing indicators — restricted to verified joined conversation rooms
   socket.on('typing_start', ({ conversationId }: { conversationId: string }) => {
-    if (!socket.user || !conversationId) return;
+    if (!socket.user || !conversationId || !socket.rooms.has(`chat:${conversationId}`)) return;
     socket.to(`chat:${conversationId}`).emit('user_typing', {
       conversationId,
       userId: socket.user.id,
@@ -119,7 +161,7 @@ export function registerChatHandlers(io: Server, socket: AuthenticatedSocket): v
   });
 
   socket.on('typing_stop', ({ conversationId }: { conversationId: string }) => {
-    if (!socket.user || !conversationId) return;
+    if (!socket.user || !conversationId || !socket.rooms.has(`chat:${conversationId}`)) return;
     socket.to(`chat:${conversationId}`).emit('user_typing', {
       conversationId,
       userId: socket.user.id,
@@ -128,24 +170,32 @@ export function registerChatHandlers(io: Server, socket: AuthenticatedSocket): v
     });
   });
 
-  // Message read receipts
+  // Read receipts — restricted to verified participants
   socket.on('mark_seen', async ({ conversationId }: { conversationId: string }) => {
-    if (!socket.user || !conversationId) return;
-    const currentUserId = socket.user._id;
+    try {
+      if (!socket.user || !isValidObjectId(conversationId)) return;
+      const currentUserId = socket.user._id;
 
-    await Conversation.findByIdAndUpdate(conversationId, {
-      $set: { [`unreadCounts.${currentUserId.toString()}`]: 0 },
-    });
+      const conversation = await Conversation.findOne({
+        _id: conversationId,
+        participants: currentUserId,
+      });
+      if (!conversation) return;
 
-    await Message.updateMany(
-      { conversation: conversationId, sender: { $ne: currentUserId }, seen: false },
-      { $set: { seen: true }, $addToSet: { seenBy: currentUserId } }
-    );
+      conversation.unreadCounts?.set(currentUserId.toString(), 0);
+      await conversation.save();
 
-    io.to(`chat:${conversationId}`).emit('messages_seen', {
-      conversationId,
-      seenBy: currentUserId.toString(),
-    });
+      await Message.updateMany(
+        { conversation: conversationId, sender: { $ne: currentUserId }, seen: false },
+        { $set: { seen: true }, $addToSet: { seenBy: currentUserId } }
+      );
+
+      io.to(`chat:${conversationId}`).emit('messages_seen', {
+        conversationId,
+        seenBy: currentUserId.toString(),
+      });
+    } catch (err) {
+      logger.error('Error in mark_seen handler:', err);
+    }
   });
 }
-

@@ -1,4 +1,3 @@
-import React from 'react';
 import { Link } from 'react-router-dom';
 import { VenetianMaskIcon } from 'lucide-react';
 import { buttonStyles } from '../Button';

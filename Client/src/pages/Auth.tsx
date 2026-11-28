@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { useState, type FormEvent } from 'react';
+import { Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { LockIcon, UserIcon, MailIcon, SparklesIcon, AlertCircleIcon, Loader2Icon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getApiErrorMessage } from '../services/api';
 import { AurenMark } from '../components/AurenMark';
 import { Button } from '../components/Button';
 
@@ -11,26 +12,29 @@ type Mode = 'login' | 'register';
 export function Auth() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, register } = useAuth();
+  const { user, token, isLoading, login, register } = useAuth();
 
   const [mode, setMode] = useState<Mode>('login');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Login form state
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  // Register form state
   const [regFullName, setRegFullName] = useState('');
   const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regBio, setRegBio] = useState('');
 
-  const from = (location.state as any)?.from?.pathname || '/';
+  const locationState = location.state as { from?: { pathname?: string } } | null;
+  const from = locationState?.from?.pathname || '/';
 
-  const handleLogin = async (e: React.FormEvent) => {
+  if (!isLoading && user && token) {
+    return <Navigate to={from === '/auth' ? '/' : from} replace />;
+  }
+
+  const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     if (!usernameOrEmail.trim() || !password) {
       setError('Please enter your username and password.');
@@ -41,15 +45,15 @@ export function Auth() {
       setLoading(true);
       setError(null);
       await login(usernameOrEmail.trim(), password);
-      navigate(from, { replace: true });
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Login failed. Please verify credentials.');
+      navigate(from === '/auth' ? '/' : from, { replace: true });
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Login failed. Please verify credentials.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
+  const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
     if (!regUsername.trim() || !regEmail.trim() || !regPassword || !regFullName.trim()) {
       setError('Please fill in all required fields.');
@@ -66,9 +70,9 @@ export function Auth() {
         fullName: regFullName.trim(),
         bio: regBio.trim(),
       });
-      navigate(from, { replace: true });
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Registration failed.');
+      navigate(from === '/auth' ? '/' : from, { replace: true });
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Registration failed. Please check your details.'));
     } finally {
       setLoading(false);
     }
@@ -83,9 +87,8 @@ export function Auth() {
         initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: [0.23, 1, 0.32, 1] }}
-        className="glass-strong relative z-10 w-full max-w-md rounded-[32px] p-7 md:p-9 shadow-2xl"
+        className="glass-strong relative z-10 w-full max-w-md rounded-[32px] p-7 shadow-2xl md:p-9"
       >
-        {/* Header */}
         <div className="flex flex-col items-center text-center">
           <AurenMark size={48} />
           <h1 className="mt-4 text-[26px] font-semibold tracking-[-0.03em] text-white">
@@ -98,8 +101,7 @@ export function Auth() {
           </p>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="mt-6 flex rounded-full bg-white/[0.05] p-1 border border-white/[0.07]">
+        <div className="mt-6 flex rounded-full border border-white/[0.07] bg-white/[0.05] p-1">
           <button
             type="button"
             onClick={() => {
@@ -130,7 +132,6 @@ export function Auth() {
           </button>
         </div>
 
-        {/* Error Alert */}
         <AnimatePresence>
           {error && (
             <motion.div
@@ -145,11 +146,10 @@ export function Auth() {
           )}
         </AnimatePresence>
 
-        {/* Form */}
         {mode === 'login' ? (
           <form onSubmit={handleLogin} className="mt-6 flex flex-col gap-4">
             <div>
-              <label className="block text-[13px] font-medium text-label-secondary mb-1.5">
+              <label className="mb-1.5 block text-[13px] font-medium text-label-secondary">
                 Username or Email
               </label>
               <div className="glass-pill flex h-12 items-center gap-3 rounded-2xl px-4 transition-[box-shadow,border-color] duration-150 focus-within:border-accent/40 focus-within:shadow-[0_0_0_3px_rgba(90,130,255,0.15)]">
@@ -167,7 +167,7 @@ export function Auth() {
             </div>
 
             <div>
-              <label className="block text-[13px] font-medium text-label-secondary mb-1.5">
+              <label className="mb-1.5 block text-[13px] font-medium text-label-secondary">
                 Password
               </label>
               <div className="glass-pill flex h-12 items-center gap-3 rounded-2xl px-4 transition-[box-shadow,border-color] duration-150 focus-within:border-accent/40 focus-within:shadow-[0_0_0_3px_rgba(90,130,255,0.15)]">
@@ -184,12 +184,7 @@ export function Auth() {
               </div>
             </div>
 
-            <Button
-              type="submit"
-              size="lg"
-              disabled={loading}
-              className="mt-3 w-full"
-            >
+            <Button type="submit" size="lg" disabled={loading} className="mt-3 w-full">
               {loading ? (
                 <>
                   <Loader2Icon className="h-4 w-4 animate-spin" />
@@ -203,7 +198,7 @@ export function Auth() {
         ) : (
           <form onSubmit={handleRegister} className="mt-6 flex flex-col gap-3.5">
             <div>
-              <label className="block text-[12px] font-medium text-label-secondary mb-1">
+              <label className="mb-1 block text-[12px] font-medium text-label-secondary">
                 Full Name
               </label>
               <div className="glass-pill flex h-11 items-center gap-2.5 rounded-2xl px-3.5 focus-within:border-accent/40">
@@ -214,13 +209,14 @@ export function Auth() {
                   onChange={(e) => setRegFullName(e.target.value)}
                   placeholder="e.g. Elena Vance"
                   required
+                  maxLength={60}
                   className="w-full bg-transparent text-[14px] outline-none placeholder:text-label-quaternary"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[12px] font-medium text-label-secondary mb-1">
+              <label className="mb-1 block text-[12px] font-medium text-label-secondary">
                 Username
               </label>
               <div className="glass-pill flex h-11 items-center gap-2.5 rounded-2xl px-3.5 focus-within:border-accent/40">
@@ -231,13 +227,15 @@ export function Auth() {
                   onChange={(e) => setRegUsername(e.target.value.toLowerCase())}
                   placeholder="e.g. elenavance"
                   required
+                  minLength={3}
+                  maxLength={30}
                   className="w-full bg-transparent text-[14px] outline-none placeholder:text-label-quaternary"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-[12px] font-medium text-label-secondary mb-1">
+              <label className="mb-1 block text-[12px] font-medium text-label-secondary">
                 Email
               </label>
               <div className="glass-pill flex h-11 items-center gap-2.5 rounded-2xl px-3.5 focus-within:border-accent/40">
@@ -254,7 +252,7 @@ export function Auth() {
             </div>
 
             <div>
-              <label className="block text-[12px] font-medium text-label-secondary mb-1">
+              <label className="mb-1 block text-[12px] font-medium text-label-secondary">
                 Password (min. 6 characters)
               </label>
               <div className="glass-pill flex h-11 items-center gap-2.5 rounded-2xl px-3.5 focus-within:border-accent/40">
@@ -272,7 +270,7 @@ export function Auth() {
             </div>
 
             <div>
-              <label className="block text-[12px] font-medium text-label-secondary mb-1">
+              <label className="mb-1 block text-[12px] font-medium text-label-secondary">
                 Bio (optional)
               </label>
               <div className="glass-pill flex h-11 items-center gap-2.5 rounded-2xl px-3.5 focus-within:border-accent/40">
@@ -281,17 +279,13 @@ export function Auth() {
                   value={regBio}
                   onChange={(e) => setRegBio(e.target.value)}
                   placeholder="A few words about you"
+                  maxLength={200}
                   className="w-full bg-transparent text-[14px] outline-none placeholder:text-label-quaternary"
                 />
               </div>
             </div>
 
-            <Button
-              type="submit"
-              size="lg"
-              disabled={loading}
-              className="mt-2 w-full"
-            >
+            <Button type="submit" size="lg" disabled={loading} className="mt-2 w-full">
               {loading ? (
                 <>
                   <Loader2Icon className="h-4 w-4 animate-spin" />
@@ -307,4 +301,3 @@ export function Auth() {
     </div>
   );
 }
-

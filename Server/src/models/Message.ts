@@ -33,6 +33,7 @@ const messageSchema = new Schema<IMessage>(
       type: String,
       required: true,
       trim: true,
+      maxlength: [4000, 'Message cannot exceed 4000 characters'],
     },
     type: {
       type: String,
@@ -69,5 +70,6 @@ const messageSchema = new Schema<IMessage>(
 );
 
 messageSchema.index({ conversation: 1, createdAt: 1 });
+messageSchema.index({ conversation: 1, sender: 1, seen: 1 });
 
 export const Message: Model<IMessage> = mongoose.model<IMessage>('Message', messageSchema);

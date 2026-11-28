@@ -1,5 +1,3 @@
-import React from 'react';
-
 export function AurenMark({ size = 36 }: { size?: number }) {
   return (
     <span

@@ -1,6 +1,6 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
-import { ENV } from '../config/environment.js';
+import { isOriginAllowed } from '../config/environment.js';
 import { socketAuthMiddleware, AuthenticatedSocket } from './socketAuth.js';
 import { registerChatHandlers } from './chatHandler.js';
 import { registerRoomHandlers } from './roomHandler.js';
@@ -13,7 +13,13 @@ let ioInstance: Server | null = null;
 export function initSocketServer(httpServer: HttpServer): Server {
   const io = new Server(httpServer, {
     cors: {
-      origin: [ENV.CLIENT_URL, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) {
+          callback(null, true);
+        } else {
+          callback(new Error('Not allowed by CORS'));
+        }
+      },
       methods: ['GET', 'POST', 'PUT', 'DELETE'],
       credentials: true,
     },
@@ -22,63 +28,53 @@ export function initSocketServer(httpServer: HttpServer): Server {
   });
 
   ioInstance = io;
-
-  // Use socket authentication middleware
   io.use(socketAuthMiddleware);
 
-  io.on('connection', async (rawSocket: Socket) => {
+  io.on('connection', (rawSocket: Socket) => {
     const socket = rawSocket as AuthenticatedSocket;
     const user = socket.user;
 
-    logger.info(`Socket connected: ${socket.id} (User: ${user ? user.username : 'Anonymous'})`);
+    logger.info(`Socket connected: ${socket.id} (${user ? user.username : 'Guest'})`);
 
-    if (user) {
-      // Join user's personal notification/updates room
-      socket.join(`user:${user.id}`);
-
-      // Set user online in database
-      await User.findByIdAndUpdate(user._id, {
-        $set: { isOnline: true, lastSeen: new Date() },
-      });
-
-      // Broadcast online status to network
-      io.emit('user_status', {
-        userId: user.id,
-        isOnline: true,
-      });
-    }
-
-    // Register Chat & Anonymous Room handlers
+    // Register event handlers synchronously before any async work so early events on 'connect' are never dropped
     registerChatHandlers(io, socket);
     registerRoomHandlers(io, socket);
 
-    // Disconnect event
     socket.on('disconnect', async () => {
       logger.info(`Socket disconnected: ${socket.id}`);
 
       if (user) {
-        await User.findByIdAndUpdate(user._id, {
-          $set: { isOnline: false, lastSeen: new Date() },
-        });
+        try {
+          const remainingSockets = await io.in(`user:${user.id}`).fetchSockets();
+          if (remainingSockets.length === 0) {
+            const lastSeen = new Date();
+            await User.findByIdAndUpdate(user._id, {
+              $set: { isOnline: false, lastSeen },
+            });
 
-        io.emit('user_status', {
-          userId: user.id,
-          isOnline: false,
-          lastSeen: new Date(),
-        });
+            io.emit('user_status', {
+              userId: user.id,
+              isOnline: false,
+              lastSeen,
+            });
+          }
+        } catch (err) {
+          logger.error('Error updating offline status on disconnect:', err);
+        }
       }
 
-      // Cleanup anonymous room if socket was in any
       try {
         const rooms = await AnonymousRoom.find({ 'participants.socketId': socket.id });
         for (const room of rooms) {
+          const leftParticipant = room.participants.find((p) => p.socketId === socket.id);
           room.participants = room.participants.filter((p) => p.socketId !== socket.id);
           if (room.participants.length === 0) {
             room.isActive = false;
+            room.messages = [];
           }
           await room.save();
           io.to(`room:${room.code}`).emit('room_user_left', {
-            socketId: socket.id,
+            alias: leftParticipant?.alias,
             peopleCount: room.participants.length,
           });
         }
@@ -86,6 +82,23 @@ export function initSocketServer(httpServer: HttpServer): Server {
         logger.error('Error cleaning up disconnected room socket:', err);
       }
     });
+
+    if (user) {
+      void (async () => {
+        try {
+          await socket.join(`user:${user.id}`);
+          await User.findByIdAndUpdate(user._id, {
+            $set: { isOnline: true, lastSeen: new Date() },
+          });
+          io.emit('user_status', {
+            userId: user.id,
+            isOnline: true,
+          });
+        } catch (err) {
+          logger.error('Error initializing authenticated socket state:', err);
+        }
+      })();
+    }
   });
 
   return io;
@@ -97,4 +110,3 @@ export function getIO(): Server {
   }
   return ioInstance;
 }
-

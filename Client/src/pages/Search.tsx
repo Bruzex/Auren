@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { SearchIcon, UserRoundSearchIcon, XIcon, Loader2Icon } from 'lucide-react';
@@ -6,8 +6,9 @@ import { UserRow } from '../components/UserRow';
 import { FollowButton } from '../components/FollowButton';
 import { IconButton } from '../components/IconButton';
 import { EmptyState } from '../components/EmptyState';
-import { userService, SearchUserResult } from '../services/users';
+import { userService, type SearchUserResult } from '../services/users';
 import { chatService } from '../services/chat';
+import { getApiErrorMessage } from '../services/api';
 import { cacheUser } from '../utils/users';
 import type { FollowStatus, User } from '../types/social';
 
@@ -20,7 +21,7 @@ export function Search() {
   const [recents, setRecents] = useState<User[]>(() => {
     try {
       const saved = localStorage.getItem('auren_recent_searches');
-      return saved ? JSON.parse(saved) : [];
+      return saved ? (JSON.parse(saved) as User[]) : [];
     } catch {
       return [];
     }
@@ -29,7 +30,6 @@ export function Search() {
   const [followMap, setFollowMap] = useState<Record<string, FollowStatus>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Load suggested users on mount
   useEffect(() => {
     userService
       .getSuggestedUsers()
@@ -42,10 +42,9 @@ export function Search() {
         });
         setFollowMap((prev) => ({ ...initialMap, ...prev }));
       })
-      .catch(() => {});
+      .catch(() => undefined);
   }, []);
 
-  // Debounced search
   useEffect(() => {
     const q = query.trim();
     if (!q) {
@@ -55,7 +54,7 @@ export function Search() {
     }
 
     setLoading(true);
-    const timer = setTimeout(async () => {
+    const timer = window.setTimeout(async () => {
       try {
         const users = await userService.searchUsers(q);
         setResults(users);
@@ -66,18 +65,17 @@ export function Search() {
         });
         setFollowMap((prev) => ({ ...prev, ...mapUpdates }));
       } catch (err) {
-        console.warn('Search failed:', err);
+        setNotice(getApiErrorMessage(err, 'Search failed.'));
       } finally {
         setLoading(false);
       }
     }, 250);
 
-    return () => clearTimeout(timer);
+    return () => window.clearTimeout(timer);
   }, [query]);
 
   const toggle = async (id: string) => {
     const current = followMap[id] || 'follow';
-    // Optimistic toggle
     const optimisticNext: FollowStatus =
       current === 'following' ? 'follow' : current === 'follow' ? 'following' : 'follow';
     setFollowMap((prev) => ({ ...prev, [id]: optimisticNext }));
@@ -85,9 +83,9 @@ export function Search() {
     try {
       const realStatus = await userService.toggleFollow(id);
       setFollowMap((prev) => ({ ...prev, [id]: realStatus }));
-    } catch {
-      // Revert on error
+    } catch (err) {
       setFollowMap((prev) => ({ ...prev, [id]: current }));
+      setNotice(getApiErrorMessage(err, 'Unable to update follow status.'));
     }
   };
 
@@ -96,13 +94,13 @@ export function Search() {
     try {
       const conv = await chatService.getOrCreateConversation(targetUser.id);
       navigate(`/chats/${conv.id}`);
-    } catch (err: any) {
-      const msg =
-        err?.response?.data?.message ||
-        err?.message ||
-        'You need to follow each other first before starting a chat.';
+    } catch (err) {
+      const msg = getApiErrorMessage(
+        err,
+        'You need to follow each other first before starting a chat.'
+      );
       setNotice(msg);
-      setTimeout(() => setNotice(null), 4000);
+      window.setTimeout(() => setNotice(null), 4000);
     }
   };
 
@@ -133,11 +131,7 @@ export function Search() {
   };
 
   const followButton = (id: string, name: string) => (
-    <FollowButton
-      status={followMap[id] ?? 'follow'}
-      onToggle={() => toggle(id)}
-      name={name}
-    />
+    <FollowButton status={followMap[id] ?? 'follow'} onToggle={() => void toggle(id)} name={name} />
   );
 
   const q = query.trim();
@@ -151,9 +145,9 @@ export function Search() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.95 }}
             transition={{ duration: 0.2 }}
-            className="fixed top-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-full glass-strong px-5 py-2.5 text-[14px] font-medium text-white shadow-2xl ring-1 ring-white/15"
+            className="glass-strong fixed left-1/2 top-6 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full px-5 py-2.5 text-[14px] font-medium text-white shadow-2xl ring-1 ring-white/15"
           >
-            <span className="h-2 w-2 rounded-full bg-accent animate-pulse" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
             <span>{notice}</span>
           </motion.div>
         )}
@@ -214,7 +208,7 @@ export function Search() {
                   key={u.id}
                   user={u}
                   meta={u.mutuals ? `${u.mutuals} mutual` : undefined}
-                  onSelect={() => handleStartChat(u)}
+                  onSelect={() => void handleStartChat(u)}
                   trailing={followButton(u.id, u.name)}
                 />
               ))}
@@ -233,10 +227,7 @@ export function Search() {
         <>
           <section aria-labelledby="recent-heading" className="mt-4">
             <div className="mb-3 flex items-baseline justify-between px-1">
-              <h2
-                id="recent-heading"
-                className="text-[17px] font-semibold tracking-[-0.015em]"
-              >
+              <h2 id="recent-heading" className="text-[17px] font-semibold tracking-[-0.015em]">
                 Recent
               </h2>
               {recents.length > 0 && (
@@ -296,7 +287,7 @@ export function Search() {
                     key={u.id}
                     user={u}
                     meta={u.mutuals ? `${u.mutuals} mutual` : undefined}
-                    onSelect={() => handleStartChat(u)}
+                    onSelect={() => void handleStartChat(u)}
                     trailing={followButton(u.id, u.name)}
                   />
                 ))

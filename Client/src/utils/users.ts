@@ -15,8 +15,9 @@ export function cacheUsers(usersList: User[]): void {
 }
 
 export function getUser(id: string): User {
-  if (userCache.has(id)) {
-    return userCache.get(id)!;
+  const cached = userCache.get(id);
+  if (cached) {
+    return cached;
   }
   return {
     id,

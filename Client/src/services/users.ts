@@ -1,5 +1,5 @@
 import { api, getMediaUrl } from './api';
-import { formatBackendUser } from './auth';
+import { formatBackendUser, type BackendUserPayload } from './auth';
 import type { User, FollowRequest, FollowStatus } from '../types/social';
 
 export interface SearchUserResult extends User {
@@ -26,10 +26,21 @@ export interface UserProfileResponse {
   followStatus: FollowStatus;
 }
 
+interface BackendSearchUser extends BackendUserPayload {
+  followStatus?: FollowStatus;
+}
+
+interface BackendFollowRequest {
+  id: string;
+  userId: string;
+  user?: BackendUserPayload;
+  time?: string;
+}
+
 export const userService = {
   async searchUsers(query: string): Promise<SearchUserResult[]> {
     if (!query.trim()) return [];
-    const res = await api.get<{ success: boolean; data: any[] }>(`/users/search`, {
+    const res = await api.get<{ success: boolean; data: BackendSearchUser[] }>('/users/search', {
       params: { q: query },
     });
     return res.data.data.map((u) => ({
@@ -41,7 +52,7 @@ export const userService = {
   },
 
   async getSuggestedUsers(): Promise<SearchUserResult[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/users/suggested`);
+    const res = await api.get<{ success: boolean; data: BackendSearchUser[] }>('/users/suggested');
     return res.data.data.map((u) => ({
       ...formatBackendUser(u),
       followStatus: u.followStatus || 'follow',
@@ -51,7 +62,9 @@ export const userService = {
   },
 
   async getUserProfile(username: string): Promise<UserProfileResponse> {
-    const res = await api.get<{ success: boolean; data: any }>(`/users/${username}`);
+    const res = await api.get<{ success: boolean; data: UserProfileResponse }>(
+      `/users/${encodeURIComponent(username)}`
+    );
     const d = res.data.data;
     return {
       ...d,
@@ -68,12 +81,16 @@ export const userService = {
   },
 
   async getPendingRequests(): Promise<FollowRequest[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/users/requests/pending`);
+    const res = await api.get<{ success: boolean; data: BackendFollowRequest[] }>(
+      '/users/requests/pending'
+    );
     return res.data.data.map((r) => ({
       id: r.id,
       userId: r.userId,
       user: r.user ? formatBackendUser(r.user) : undefined,
-      time: r.time ? new Date(r.time).toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'recently',
+      time: r.time
+        ? new Date(r.time).toLocaleDateString([], { month: 'short', day: 'numeric' })
+        : 'recently',
     }));
   },
 
@@ -86,13 +103,16 @@ export const userService = {
   },
 
   async getFollowers(userId: string): Promise<User[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/users/${userId}/followers`);
+    const res = await api.get<{ success: boolean; data: BackendUserPayload[] }>(
+      `/users/${userId}/followers`
+    );
     return res.data.data.map(formatBackendUser);
   },
 
   async getFollowing(userId: string): Promise<User[]> {
-    const res = await api.get<{ success: boolean; data: any[] }>(`/users/${userId}/following`);
+    const res = await api.get<{ success: boolean; data: BackendUserPayload[] }>(
+      `/users/${userId}/following`
+    );
     return res.data.data.map(formatBackendUser);
   },
 };
-

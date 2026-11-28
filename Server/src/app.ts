@@ -1,4 +1,4 @@
-import express, { Application } from 'express';
+import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -71,7 +71,7 @@ export function createApp(): Application {
   app.use('/api', apiRoutes);
 
   // Root info endpoint
-  app.get('/', (_req, res) => {
+  app.get('/', (_req: Request, res: Response) => {
     res.json({
       name: 'Auren Social Backend API',
       version: '1.0.0',

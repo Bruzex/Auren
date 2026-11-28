@@ -97,6 +97,15 @@ export async function joinRoom(
       return;
     }
 
+    // Prune stale pre-socket entries older than 60s before checking capacity
+    const staleThreshold = Date.now() - 60 * 1000;
+    const activeParticipants = room.participants.filter(
+      (p) => Boolean(p.socketId) || new Date(p.joinedAt).getTime() > staleThreshold
+    );
+    if (activeParticipants.length !== room.participants.length) {
+      room.participants = activeParticipants;
+    }
+
     if (room.participants.length >= MAX_ROOM_PARTICIPANTS) {
       res.status(403).json({
         success: false,

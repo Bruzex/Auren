@@ -6,6 +6,7 @@ import { isValidObjectId } from '../utils/security.js';
 export interface AuthRequest extends Request {
   user?: IUser;
   tokenPayload?: TokenPayload;
+  file?: Express.Multer.File;
 }
 
 function extractToken(req: Request): string | undefined {

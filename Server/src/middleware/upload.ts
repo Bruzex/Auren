@@ -25,10 +25,18 @@ const MIME_TO_EXTENSIONS: Record<string, string[]> = {
 };
 
 const storage = multer.diskStorage({
-  destination: (_req: Request, _file: Express.Multer.File, cb) => {
+  destination: (
+    _req: Request,
+    _file: Express.Multer.File,
+    cb: (error: Error | null, destination: string) => void
+  ) => {
     cb(null, ENV.UPLOADS_DIR);
   },
-  filename: (_req: Request, file: Express.Multer.File, cb) => {
+  filename: (
+    _req: Request,
+    file: Express.Multer.File,
+    cb: (error: Error | null, filename: string) => void
+  ) => {
     const safeField = file.fieldname.replace(/[^a-zA-Z0-9_-]/g, '') || 'media';
     const rawExt = path.extname(file.originalname).toLowerCase();
     const validExts = MIME_TO_EXTENSIONS[file.mimetype] || [];

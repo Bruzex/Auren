@@ -344,12 +344,29 @@ export async function viewStory(
       await story.save();
 
       if (author._id.toString() !== currentUserId.toString()) {
-        await Notification.create({
+        const notif = await Notification.create({
           recipient: author._id,
           sender: currentUserId,
           type: 'story_view',
-          data: { storyId: story.id },
+          data: { storyId: story.id, thumb: story.mediaUrl || undefined },
         });
+
+        try {
+          const io = getIO();
+          io.to(`user:${author._id.toString()}`).emit('new_notification', {
+            id: notif.id,
+            type: 'story_view',
+            sender: {
+              id: req.user!.id,
+              name: req.user!.fullName,
+              username: req.user!.username,
+              avatar: req.user!.avatar,
+            },
+            storyId: story.id,
+          });
+        } catch {
+          // Socket unavailable outside HTTP+WS runtime
+        }
       }
     }
 
@@ -438,7 +455,7 @@ export async function likeStory(
           recipient: author._id,
           sender: currentUserId,
           type: 'story_like',
-          data: { storyId: story.id },
+          data: { storyId: story.id, thumb: story.mediaUrl || undefined },
         });
 
         try {
@@ -446,7 +463,7 @@ export async function likeStory(
           io.to(`user:${author._id.toString()}`).emit('new_notification', {
             id: notif.id,
             type: 'story_like',
-            actor: {
+            sender: {
               id: req.user!.id,
               name: req.user!.fullName,
               username: req.user!.username,

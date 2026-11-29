@@ -11,8 +11,23 @@ export const api = axios.create({
     'Content-Type': 'application/json',
   },
   withCredentials: true,
-  timeout: 15000,
+  // 60s timeout accommodates Render free-tier cold starts (typically 30-50s after 15m idle)
+  timeout: 60000,
 });
+
+// Fire-and-forget health ping to wake up sleeping Render free-tier instances early
+let warmupPromise: Promise<void> | null = null;
+export function warmUpServer(): Promise<void> {
+  if (!warmupPromise) {
+    warmupPromise = api
+      .get('/health', { timeout: 60000 })
+      .then(() => undefined)
+      .catch(() => {
+        warmupPromise = null;
+      });
+  }
+  return warmupPromise;
+}
 
 // Request interceptor: attach token
 api.interceptors.request.use(
@@ -52,7 +67,9 @@ export function getApiErrorMessage(err: unknown, fallback = 'Something went wron
       return data.errors[0].message || data.message || fallback;
     }
     if (data?.message) return data.message;
-    if (err.code === 'ECONNABORTED') return 'Request timed out. Please try again.';
+    if (err.code === 'ECONNABORTED') {
+      return 'Server is taking longer than expected to wake up. Please try again.';
+    }
     if (!err.response) return 'Cannot reach the server right now. Check your connection.';
   }
   if (err instanceof Error && err.message) return err.message;

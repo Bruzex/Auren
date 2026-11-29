@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { LockIcon, UserIcon, MailIcon, SparklesIcon, AlertCircleIcon, Loader2Icon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getApiErrorMessage } from '../services/api';
+import { getApiErrorMessage, warmUpServer } from '../services/api';
 import { AurenMark } from '../components/AurenMark';
 import { Button } from '../components/Button';
 
@@ -16,6 +16,7 @@ export function Auth() {
 
   const [mode, setMode] = useState<Mode>('login');
   const [loading, setLoading] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [usernameOrEmail, setUsernameOrEmail] = useState('');
@@ -29,6 +30,23 @@ export function Auth() {
 
   const locationState = location.state as { from?: { pathname?: string } } | null;
   const from = locationState?.from?.pathname || '/';
+
+  // Pre-warm the Render backend while user is filling out the form
+  useEffect(() => {
+    void warmUpServer();
+  }, []);
+
+  // Show a helpful cold-start notice if an auth request takes >4 seconds
+  useEffect(() => {
+    if (!loading) {
+      setWakingServer(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setWakingServer(true);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   if (!isLoading && user && token) {
     return <Navigate to={from === '/auth' ? '/' : from} replace />;
@@ -188,7 +206,7 @@ export function Auth() {
               {loading ? (
                 <>
                   <Loader2Icon className="h-4 w-4 animate-spin" />
-                  Signing In…
+                  {wakingServer ? 'Waking up server…' : 'Signing In…'}
                 </>
               ) : (
                 'Sign In'
@@ -289,7 +307,7 @@ export function Auth() {
               {loading ? (
                 <>
                   <Loader2Icon className="h-4 w-4 animate-spin" />
-                  Creating Account…
+                  {wakingServer ? 'Waking up server…' : 'Creating Account…'}
                 </>
               ) : (
                 'Create Account'
